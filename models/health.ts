@@ -29,8 +29,11 @@ export const ScanModeSchema = e.in(
     "firstConnection",
     "dtcScan",
     "freezeFrame",
-    "liveData",
+    "liveSnapshot",
     "manual",
+    "comprehensive",
+    // Legacy values accepted for records written by older clients.
+    "liveData",
     "other",
   ] as const,
 );
@@ -47,8 +50,19 @@ export const DtcStateSchema = e.in(
   [
     "stored",
     "pending",
+    "confirmed",
     "permanent",
+    "intermittent",
     "historical",
+    "unknown",
+  ] as const,
+);
+
+export const OdometerSourceSchema = e.in(
+  [
+    "ecu",
+    "manual",
+    "estimated",
   ] as const,
 );
 
@@ -75,6 +89,26 @@ export const SensorKeys = [
   "engine_load_pct",
   "control_voltage_v",
   "oil_temp_c",
+  "fuel_rate_lph",
+  "map_kpa",
+  "ambient_air_c",
+  "runtime_s",
+  "timing_advance_deg",
+  "baro_kpa",
+  "fuel_pressure_kpa",
+  "fuel_rail_pressure_kpa",
+  "accel_pedal_pct",
+  "absolute_load_pct",
+  "catalyst_b1s1_c",
+  "lambda",
+  "commanded_egr_pct",
+  "engine_torque_pct",
+  "hybrid_battery_pct",
+  "odometer_km",
+  "distance_since_clear_km",
+  "o2_b1s1_v",
+  "stft_b2_pct",
+  "ltft_b2_pct",
 ] as const;
 
 const IdField = e.optional(e.instanceOf(ObjectId, { instantiate: true }));
@@ -260,7 +294,8 @@ export const InputDiagnosticScanSchema = e.object({
     [],
   ),
 
-  milOn: e.or([e.null(), e.boolean()]),
+  // null or omitted means "unknown"; it is never defaulted to false.
+  milOn: e.optional(e.or([e.null(), e.boolean()])),
 
   // This is the ECU's mode-01 MIL count when available. It must remain
   // absent when the adapter did not report PID 0101; it is not the number of
@@ -285,6 +320,24 @@ export const InputDiagnosticScanSchema = e.object({
   dataCoverage: e.optional(e.number().min(0).max(1)).default(0),
 
   notes: e.optional(e.string().max(5000)).default(""),
+
+  // Mode 07 (pending) and Mode 0A (permanent) codes.
+  pendingCodes: e.optional(e.array(e.string().max(16)).max(500)).default([]),
+
+  permanentCodes: e.optional(e.array(e.string().max(16)).max(500)).default(
+    [],
+  ),
+
+  firmwareVersion: NullableString(),
+
+  odometerKm: e.optional(e.or([e.number().min(0).max(2000000), e.null()])),
+
+  odometerSource: e.optional(e.or([OdometerSourceSchema, e.null()])),
+
+  userNotes: e.optional(e.or([e.string().max(2000), e.null()])),
+
+  // ComprehensiveScanResult (§6.2). Size is checked by the controller.
+  details: e.optional(e.or([e.null(), e.any()])),
 }, { allowUnexpectedProps: true });
 
 export const DiagnosticScanSchema = e.object({
@@ -361,6 +414,19 @@ export const DtcRecordSchema = e.object({
 
   description: e.optional(e.string().max(2000)).default(""),
 
+  // Lifecycle fields derived from the chronological read history.
+  firstSeenOdometerKm: NullableNumber(),
+
+  lastSeenOdometerKm: NullableNumber(),
+
+  reappearanceCount: e.optional(e.number().int().min(0)).default(0),
+
+  manuallyClearedAt: NullableDate(),
+
+  returnedAfterClear: e.optional(e.boolean()).default(false),
+
+  statesSeen: e.optional(e.array(e.string().max(40)).max(20)).default([]),
+
   ...TimestampFields,
 });
 
@@ -408,6 +474,8 @@ export const DtcObservationSchema = e.object({
   freezeFrame: e.optional(e.boolean()).default(false),
 
   state: DtcStateSchema,
+
+  odometerKm: NullableNumber(),
 
   ...TimestampFields,
 });

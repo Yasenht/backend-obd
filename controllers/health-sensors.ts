@@ -159,7 +159,11 @@ export default class HealthSensorsController extends BaseController {
               `readings[${index}].recordedAt`,
             );
           }
+        }
 
+        // Every reading is validated above before any of them is written, so
+        // a rejected batch leaves no partial data behind.
+        for (const Reading of Body.readings) {
           const Doc = {
             ...Reading,
             vehicleId: Profile.key,

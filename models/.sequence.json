@@ -6,7 +6,8 @@
     "vehicle.ts",
     "vehicle-telemetry.ts",
     "account.ts",
-    "health.ts"
+    "health.ts",
+    "health-extended.ts"
   ],
   "sequence.development": [],
   "sequence.test": [],

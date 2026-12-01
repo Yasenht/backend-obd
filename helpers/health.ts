@@ -8,10 +8,18 @@ import { SensorKeys, VehicleProfileModel } from "@Models/health.ts";
 export const VinPattern = /^[A-HJ-NPR-Z0-9]{17}$/i;
 export const DtcPattern = /^[PBCU][0-9A-F]{4}$/i;
 
+/**
+ * Every diagnostic mode must be read-only. Only the legacy catch-all `other`
+ * is exempt, for records written by older clients.
+ */
 export const ReadOnlyScanModes = new Set([
   "firstConnection",
   "dtcScan",
   "freezeFrame",
+  "liveSnapshot",
+  "manual",
+  "comprehensive",
+  "liveData",
 ]);
 
 export const isObjectIdString = (value: string) =>

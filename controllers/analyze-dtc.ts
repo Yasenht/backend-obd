@@ -46,7 +46,8 @@ export default class AnalyzeDtcController extends BaseController {
             },
           );
 
-          // إذا لم توجد رموز أعطال
+          // An empty list means "no codes were submitted", which is not
+          // evidence that the vehicle is healthy (BACKEND_API_REQUIREMENTS E2).
           const Codes = Array.from(
             new Set(
               Body.codes.map((code) => code.trim().toUpperCase()),
@@ -61,11 +62,12 @@ export default class AnalyzeDtcController extends BaseController {
 
                 codes: [],
 
-                status: "healthy",
+                status: "no_codes_submitted",
 
-                title: "السيارة سليمة",
+                title: "لم تُرسل رموز أعطال",
 
-                description: "لم يتم العثور على أي رموز أعطال في السيارة.",
+                description:
+                  "لم تُرسل أي رموز أعطال للتحليل. هذا لا يعني أن المركبة سليمة؛ قد تكون هناك أنظمة لم تُقرأ.",
 
                 totalFaults: 0,
 
@@ -112,6 +114,11 @@ export default class AnalyzeDtcController extends BaseController {
               });
             }
           }
+          const Analyzed = faults.filter((fault) => fault.success).length;
+          const Failed = faults.length - Analyzed;
+
+          // Codes were reported by the vehicle either way; the status says
+          // whether the explanations could be produced.
           return Response
             .statusCode(Status.OK)
             .data({
@@ -119,11 +126,23 @@ export default class AnalyzeDtcController extends BaseController {
 
               codes: Codes,
 
-              status: "faults_found",
+              status: Analyzed === 0
+                ? "analysis_failed"
+                : Failed
+                ? "partially_analyzed"
+                : "faults_found",
 
-              title: "تم اكتشاف أعطال",
+              title: Analyzed === 0
+                ? "تعذر تحليل رموز الأعطال"
+                : "تم اكتشاف أعطال",
 
-              description: `تم تحليل ${faults.length} رمز عطل في السيارة.`,
+              description: Failed
+                ? `تم تحليل ${Analyzed} من ${faults.length} رمز عطل؛ تعذر تحليل ${Failed}.`
+                : `تم تحليل ${faults.length} رمز عطل في السيارة.`,
+
+              analyzedCount: Analyzed,
+
+              failedCount: Failed,
 
               totalFaults: faults.length,
 
