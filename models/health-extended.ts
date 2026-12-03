@@ -1,6 +1,7 @@
 // deno-lint-ignore-file no-explicit-any
 import e from "validator";
 import { Mongo, ObjectId } from "mongo";
+import { AssistantVehicleModels } from "@Models/assistant.ts";
 
 /**
  * Storage for the resources added by BACKEND_API_REQUIREMENTS.md §5
@@ -131,7 +132,7 @@ export const IdempotencyRecordModel = Mongo.model(
 );
 touchUpdatedAt(IdempotencyRecordModel);
 
-IdempotencyRecordModel.createIndex(
+export const IdempotencyIndexes = [
   {
     key: { vehicleKey: 1, scope: 1, key: 1 },
     name: "idempotency_unique",
@@ -142,7 +143,9 @@ IdempotencyRecordModel.createIndex(
     name: "idempotency_ttl",
     expireAfterSeconds: 0,
   },
-);
+];
+
+IdempotencyRecordModel.createIndex(...IdempotencyIndexes);
 
 /* -------------------------------------------------------------------------- */
 /* Multi-session analyses (N1–N3)                                             */
@@ -550,4 +553,6 @@ export const ExtendedVehicleModels = [
   LiveRecordingModel,
   HealthNotificationModel,
   CapabilitySnapshotModel,
+  // AI Vehicle Assistant conversations, messages, requests and feedback.
+  ...AssistantVehicleModels,
 ];

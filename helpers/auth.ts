@@ -253,6 +253,46 @@ export const requireAuth =
     await next();
   };
 
+/**
+ * Authenticate when a bearer token is sent, without requiring one unless
+ * `required()` says so. A token that is present but invalid or expired is
+ * always rejected (401), so a client can never fall back to anonymous access
+ * with a bad token. Used by the AI Vehicle Assistant, whose deployment has
+ * no login yet (AI_VEHICLE_ASSISTANT_BACKEND_REQUIREMENTS.md §3).
+ */
+export const optionalAuth = (
+  options: { required?: () => boolean } = {},
+) =>
+async (ctx: any, next: () => Promise<unknown>) => {
+  const unauthenticated = (message: string) => {
+    ctx.response.status = 401;
+    ctx.response.headers.set("WWW-Authenticate", 'Bearer realm="api"');
+    ctx.response.body = {
+      status: false,
+      messages: [{ message, code: "UNAUTHENTICATED" }],
+      requestId: ctx.state?._requestId,
+    };
+  };
+
+  if (!getBearerToken(ctx)) {
+    if (options.required?.()) {
+      return unauthenticated("A valid bearer token is required.");
+    }
+
+    return await next();
+  }
+
+  const Account = await accountFromRequest(ctx).catch(() => null);
+
+  if (!Account?._id) {
+    return unauthenticated("The bearer token is invalid or has expired.");
+  }
+
+  ctx.state.accountId = Account._id;
+
+  await next();
+};
+
 export const accessTokenResponse = async (
   account: { _id: ObjectId; email: string; displayName: string },
 ) => {

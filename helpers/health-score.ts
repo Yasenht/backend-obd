@@ -720,7 +720,11 @@ export const statusFor = (score: number) =>
     : "critical";
 
 /** Latest odometer: newest trusted reading from every stored source. */
-const currentOdometer = async (vehicleKey: string, plan: any, scans: any[]) => {
+export const currentOdometer = async (
+  vehicleKey: string,
+  plan: any,
+  scans: any[],
+) => {
   const Candidates: Array<{ km: number; at: number; trust: number }> = [];
   const Trust: Record<string, number> = { ecu: 3, manual: 2, estimated: 1 };
 

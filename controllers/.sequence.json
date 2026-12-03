@@ -9,7 +9,8 @@
     "health-maintenance.ts",
     "health-reports.ts",
     "health-insights.ts",
-    "health-sync.ts"
+    "health-sync.ts",
+    "health-assistant.ts"
   ],
   "sequence.development": [],
   "sequence.test": [],
