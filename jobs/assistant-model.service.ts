@@ -150,6 +150,7 @@ ANSWER RULES:
 - "citations" and section "citations": use ONLY the "ref" values present in the data (e.g. "dtc:P0171", "session:...", "sensor:coolant_c", "live:rpm"). Do not cite anything else.
 - Live values: only readings in the live_data block are current, and only when "current" is true. Items in staleExcluded are not current. Recorded history is historical.
 - A system or sensor without data is unknown, never "normal".
+- Vehicle specifications (generation, trim, engine, displacement, cylinders, power, fuel, transmission, body, drive, market) come ONLY from "specs" in the vehicle block. A spec that is "unknown", or "specs": null, is unknown: say so, and never infer it from make, model or year.
 - "dataSufficiency": sufficient | partial | insufficient | none — be honest; when insufficient, explain what is missing in "limitations" and how to obtain it in "recommendedTests".
 - "suggestedActions": at most 4, only these types: START_DIAGNOSTIC_SCAN, VIEW_DTC_DETAILS (targetId = a DTC code from the data), OPEN_DIAGNOSTIC_SESSION (targetId = a session id from the data), VIEW_LIVE_DATA, RECORD_SENSOR_DATA, COMPARE_DIAGNOSTIC_SESSIONS (targetIds = 2+ session ids), VIEW_HEALTH_BASELINE, OPEN_MAINTENANCE_SCHEDULE, ADD_MAINTENANCE_RECORD, GENERATE_PDF_REPORT, OPEN_NOTIFICATION (targetId = a notification id), VIEW_SENSOR_HISTORY (sensorKey), VIEW_HEALTH_SCORE, VIEW_TRIPS. Labels at most 80 characters, in the answer language.
 - "followUpQuestions": up to 3 short questions the user may ask next, answerable from this vehicle's data.`;

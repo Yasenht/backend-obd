@@ -5,6 +5,20 @@ const VinPattern = /^[A-HJ-NPR-Z0-9]{17}$/i;
 
 export const normalizeVin = (vin: string) => vin.trim().toUpperCase();
 
+/**
+ * Filter for a registered vehicle addressed by its server id: the public
+ * `veh_*` id, or the Mongo `_id` hex string the app may use in
+ * `vehicle:<id>` keys (VEHICLE_CATALOG_BACKEND_REQUIREMENTS.md §3).
+ */
+export const registeredVehicleFilter = (serverId: string) => ({
+  $or: [
+    { id: serverId },
+    ...(/^[0-9a-f]{24}$/i.test(serverId)
+      ? [{ _id: new ObjectId(serverId) }]
+      : []),
+  ],
+});
+
 export const normalizeVehicleName = (vehicleName: string) => vehicleName.trim();
 
 export const normalizeVehicleFields = <
@@ -51,6 +65,11 @@ export const VehicleSchema = e.object({
   ),
 
   account: e.optional(e.instanceOf(ObjectId, { instantiate: true })),
+
+  // Extended catalog specifications (VEHICLE_CATALOG_BACKEND_REQUIREMENTS.md
+  // §2). Validated and normalised by `@Helpers/vehicle-specs.ts`; absent
+  // means no specs were ever stored. `make`, `model` and `year` stay above.
+  specs: e.optional(e.or([e.null(), e.any()])),
 
   createdAt: e.optional(e.date()).default(() => new Date()),
 

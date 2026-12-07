@@ -2,6 +2,27 @@
 
 ## Unreleased — 2026-12-07
 
+### Added — Vehicle catalog specs
+
+Implements `VEHICLE_CATALOG_BACKEND_REQUIREMENTS.md` C1–C4. The optional C5/C6 catalog service is not built.
+
+- **C1 `PUT /vehicles/{id}/specs/`:** stores the extended specifications as an optional `specs` sub-document on the existing vehicle record. No new collection.
+  - Full replace: absent fields are removed; `{}` clears the specs.
+  - Idempotent.
+  - Last write wins on `specs.updatedAt`: an older request returns 200 with the stored specs and `applied: false`.
+  - Validation follows §2 and §8: strict enums, id patterns, numeric bounds, 4 KB limit, `updatedAt` at most 24 h ahead. Strings are trimmed and control characters stripped; `displacementL` is rounded to one decimal.
+  - Unknown keys give `400` with one `messages[]` entry per field.
+  - An unknown vehicle gives `404 VEHICLE_NOT_FOUND`.
+  - Ownership is the same as `GET /vehicles/{id}/`.
+- **C2:** `GET /vehicles/{id}/` and `GET /vehicles/search/` return `specs` when stored, and omit it otherwise.
+- **C3:** `POST /vehicles/` accepts an optional `specs` object. Unknown keys inside it are ignored, invalid known values give `400`, and the payload without `specs` is unchanged.
+- **C4:** the AI assistant's vehicle block, the multi-session analysis prompt and the server-side report data (`GET /health/vehicles/{id}/report-data`) include the stored specs.
+  - Model prompts list every descriptive field and mark absent ones `"unknown"`. Both prompts tell the model not to infer specs from make, model or year.
+  - Catalog ids, provenance and timestamps are not sent to the model.
+  - A specs edit changes the assistant's vehicle data version, so cached summaries are rebuilt.
+- `vehicle:<id>` keys now resolve a registered vehicle by its public `veh_*` id or its Mongo `_id`, for the assistant, analysis and report data.
+- **Tests:** `tests/vehicle-catalog.test.ts` (8 unit tests, plus 1 integration test with 11 steps against a real MongoDB). The throwaway `mongod` helper moved to `tests/fixtures/mongo.ts`.
+
 ### Added — Vehicle monitoring and live-data monitoring API
 
 Implements `VEHICLE_MONITORING_BACKEND_REQUIREMENTS.md` (VM1–VM12) and `LIVE_DATA_MONITORING_BACKEND_REQUIREMENTS.md` (LM1–LM3) in `controllers/health-monitoring.ts`.

@@ -25,7 +25,7 @@ import {
   MaintenanceRecordModel,
   VehicleProfileModel,
 } from "@Models/health.ts";
-import { VehicleModel } from "@Models/vehicle.ts";
+import { registeredVehicleFilter, VehicleModel } from "@Models/vehicle.ts";
 import {
   CapabilitySnapshotModel,
   HealthScoreModel,
@@ -66,6 +66,7 @@ import {
 } from "@Helpers/health-validators.ts";
 import { presentDtcRecord } from "@Helpers/dtc-lifecycle.ts";
 import { presentScore } from "@Helpers/health-score.ts";
+import { presentVehicleSpecs } from "@Helpers/vehicle-specs.ts";
 import { presentAnalysis } from "@Jobs/multi-session-analysis.service.ts";
 
 const presentPlan = (doc: any) =>
@@ -565,7 +566,9 @@ export default class HealthSyncController extends BaseController {
           await Promise.all([
             VehicleProfileModel.findOne({ key: Vehicle.key }),
             Vehicle.key.startsWith("vehicle:")
-              ? VehicleModel.findOne({ id: Vehicle.key.slice(8) })
+              ? VehicleModel.findOne(
+                registeredVehicleFilter(Vehicle.key.slice(8)),
+              )
               : Promise.resolve(null),
             DtcRecordModel.find({ vehicleKey: Vehicle.key })
               .sort({ activeInLatestScan: -1, lastSeenAt: -1 })
@@ -594,6 +597,7 @@ export default class HealthSyncController extends BaseController {
             make: Profile?.make ?? (Registered as any)?.make ?? null,
             model: Profile?.model ?? (Registered as any)?.model ?? null,
             year: Profile?.year ?? (Registered as any)?.year ?? null,
+            specs: presentVehicleSpecs((Registered as any)?.specs),
           },
           scans: Scans.map(publicDoc),
           dtcs: Dtcs.map(presentDtcRecord),

@@ -6,6 +6,7 @@ import {
   type IRoute,
   parseQueryParams,
   Post,
+  Put,
   Response,
   Versioned,
 } from "@Core/common/mod.ts";
@@ -23,7 +24,15 @@ import {
   InputVehicleTelemetrySchema,
   VehicleTelemetryModel,
 } from "@Models/vehicle-telemetry.ts";
-import { ensureProfile, getAccountId } from "@Helpers/health.ts";
+import { ensureProfile, fail, getAccountId } from "@Helpers/health.ts";
+import { isPlainObject, readJsonBody } from "@Helpers/health-api.ts";
+import {
+  normalizeVehicleSpecs,
+  parseVehicleSpecs,
+  presentVehicleSpecs,
+  specsValidationError,
+  VehicleSpecsMaxBytes,
+} from "@Helpers/vehicle-specs.ts";
 
 const ParamsSchema = e.object({
   id: e.string().min(1).max(80),
@@ -178,12 +187,23 @@ export default class VehiclesController extends BaseController {
       handler: async (
         ctx: IRequestContext<RouterContext<string>>,
       ) => {
+        const Raw = await ctx.router.request.body.json();
+
+        // C3: `specs` is optional and validated on its own. Unknown keys
+        // inside it are ignored rather than failing the registration
+        // (VEHICLE_CATALOG_BACKEND_REQUIREMENTS.md §7.3).
+        const { specs: RawSpecs, ...RawVehicle } = isPlainObject(Raw)
+          ? Raw
+          : { specs: undefined };
+
         const Body = await BodySchema.validate(
-          normalizeVehicleFields(
-            await ctx.router.request.body.json(),
-          ),
+          normalizeVehicleFields(isPlainObject(Raw) ? RawVehicle : Raw),
           { name: `${route.scope}.body` },
         );
+
+        const Specs = RawSpecs === undefined || RawSpecs === null
+          ? null
+          : parseVehicleSpecs(RawSpecs, { unknownKeys: "ignore" });
 
         const Account = getAccountId(ctx);
         const Existing = await VehicleModel.findOne({
@@ -203,6 +223,7 @@ export default class VehiclesController extends BaseController {
         try {
           const Created = await VehicleModel.create({
             ...Body,
+            ...(Specs && Object.keys(Specs).length ? { specs: Specs } : {}),
             account: Account,
           });
 
@@ -299,6 +320,120 @@ export default class VehiclesController extends BaseController {
           vehicle: Vehicle,
 
           latestTelemetry: LatestTelemetry ?? undefined,
+        });
+      },
+    });
+  }
+
+  /**
+   * C1 — store the extended specifications of a vehicle
+   * (VEHICLE_CATALOG_BACKEND_REQUIREMENTS.md §7.1).
+   *
+   * Full replace, idempotent, last write wins on `specs.updatedAt`: a request
+   * older than the stored specs returns 200 with the stored object and
+   * changes nothing. Ownership follows `GET /vehicles/:id/`.
+   */
+  @Put("/:id/specs/", {
+    description: "Replace the extended specifications of a vehicle",
+  })
+  public updateSpecs(route: IRoute) {
+    return new Versioned().add("1.0.0", {
+      shape: () => ({
+        params: ParamsSchema.toSample(),
+
+        return: responseValidator(
+          e.object({
+            vehicle: e.string(),
+            specs: e.optional(e.any()),
+            updatedAt: e.optional(e.date()),
+            applied: e.boolean(),
+          }),
+        ).toSample(),
+      }),
+
+      handler: async (
+        ctx: IRequestContext<RouterContext<string>>,
+      ) => {
+        const Params = await ParamsSchema.validate(
+          ctx.router.params,
+          { name: `${route.scope}.params` },
+        );
+
+        const Vehicle = await VehicleModel.findOne(
+          vehicleFilter(Params.id, getAccountId(ctx)),
+        );
+
+        if (!Vehicle) {
+          // A distinct code lets the app tell "unknown vehicle" from "endpoint
+          // not deployed" (§8).
+          return fail(404, "VEHICLE_NOT_FOUND", "Vehicle not found.");
+        }
+
+        const Body = await readJsonBody(ctx, VehicleSpecsMaxBytes);
+        const Issues = Object.keys(Body)
+          .filter((key) => key !== "specs")
+          .map((key) => ({
+            field: key,
+            message:
+              `${key} is not a supported field; send { "specs": { ... } }.`,
+          }));
+
+        if (!("specs" in Body)) {
+          Issues.unshift({ field: "specs", message: "specs is required." });
+        }
+
+        const Normalized = "specs" in Body
+          ? normalizeVehicleSpecs(Body.specs, { unknownKeys: "reject" })
+          : { specs: {}, issues: [] };
+
+        Issues.push(...Normalized.issues);
+
+        if (Issues.length) return specsValidationError(Issues);
+
+        const Specs = Normalized.specs;
+        const IncomingAt = Specs.updatedAt instanceof Date
+          ? Specs.updatedAt
+          : null;
+
+        // Last write wins: only replace specs that are absent, unstamped, or
+        // not newer than the request. Equal stamps re-apply (idempotent).
+        const Filter: Record<string, unknown> = {
+          _id: Vehicle._id,
+          ...(IncomingAt
+            ? {
+              $or: [
+                { specs: null },
+                { "specs.updatedAt": null },
+                { "specs.updatedAt": { $lte: IncomingAt } },
+              ],
+            }
+            : {}),
+        };
+
+        const Result = await VehicleModel.updateOne(
+          // deno-lint-ignore no-explicit-any
+          Filter as any,
+          Object.keys(Specs).length
+            ? { $set: { specs: Specs } }
+            // deno-lint-ignore no-explicit-any
+            : { $unset: { specs: "" } } as any,
+        );
+
+        const Stored = await VehicleModel.findOne({ _id: Vehicle._id });
+        const Applied = Result.matchedCount > 0;
+
+        console.info(JSON.stringify({
+          event: "vehicle.specs.put",
+          vehicle: String(Vehicle._id),
+          applied: Applied,
+          fields: Object.keys(Specs).length,
+        }));
+
+        return Response.data({
+          vehicle: String(Vehicle._id),
+          specs: presentVehicleSpecs(Stored?.specs),
+          updatedAt: Stored?.updatedAt ?? Vehicle.updatedAt,
+          applied: Applied,
         });
       },
     });

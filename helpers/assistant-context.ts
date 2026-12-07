@@ -66,6 +66,7 @@ import {
 } from "@Helpers/assistant-retrieval.ts";
 import type { AssistantAccess } from "@Helpers/assistant-access.ts";
 import { SensorAnomalyModel } from "@Models/vehicle-monitoring.ts";
+import { registeredVehicleFilter, VehicleModel } from "@Models/vehicle.ts";
 
 /* -------------------------------------------------------------------------- */
 /* Question classification (§9.2 rule 2)                                      */
@@ -202,7 +203,8 @@ export const selectSensorKeys = (
 /**
  * Hash of the newest change time of every source the summary reads. Any new
  * scan, DTC observation, maintenance change, plan, score, baseline,
- * capability or notification produces a new version.
+ * capability, notification or vehicle record (specs) change produces a new
+ * version.
  */
 export const vehicleDataVersion = async (vehicleKey: string) => {
   const latest = (model: any) =>
@@ -225,6 +227,16 @@ export const vehicleDataVersion = async (vehicleKey: string) => {
     latest(HealthNotificationModel),
     latest(TripModel),
     latest(SensorAnomalyModel),
+    // The registered vehicle record carries `specs` (catalog C4): a specs
+    // edit bumps its `updatedAt` and so invalidates cached summaries.
+    vehicleKey.startsWith("vehicle:")
+      ? VehicleModel.findOne(registeredVehicleFilter(vehicleKey.slice(8)))
+        .project({ updatedAt: 1 })
+        .then((doc: any) =>
+          doc?.updatedAt ? new Date(doc.updatedAt).getTime() : 0
+        )
+        .catch(() => 0)
+      : Promise.resolve(0),
   ]);
 
   return (await sha256Hex(`${vehicleKey}|${Stamps.join(",")}`)).slice(0, 16);

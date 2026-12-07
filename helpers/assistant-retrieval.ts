@@ -42,6 +42,7 @@ import {
   SensorAnomalyModel,
 } from "@Models/vehicle-monitoring.ts";
 import { maskVin, truncate } from "@Helpers/assistant-config.ts";
+import { specsForModel } from "@Helpers/vehicle-specs.ts";
 import type { LiveDataInput } from "@Helpers/assistant-validators.ts";
 
 /* -------------------------------------------------------------------------- */
@@ -168,6 +169,7 @@ export const loadVehicleProfile = async (
     model: string | null;
     year: number | null;
     vin: string | null;
+    specs?: unknown;
   },
 ): Promise<LoaderResult> => {
   const Out = result();
@@ -184,6 +186,9 @@ export const loadVehicleProfile = async (
       make: vehicle.make,
       model: vehicle.model,
       year: vehicle.year,
+      // User-entered catalog specs; "unknown" (or null: none stored) must be
+      // reported as unknown, never guessed from make/model/year (C4).
+      specs: specsForModel(vehicle.specs),
       vinMasked: maskVin(vehicle.vin),
       capabilities: Capability
         ? {

@@ -1,3 +1,44 @@
+# Test Report — Vehicle Catalog Specs (Backend)
+
+**Date:** 2026-12-07 · **Runtime:** Deno 2.9.4, MongoDB (local `mongod`, throwaway instance per run). **No model call is involved:** C4 is verified on the prompt input.
+
+## C1. Commands and results
+
+| Check | Command | Result |
+|---|---|---|
+| Type check | `deno check serve.ts tests/*.ts tests/fixtures/*.ts` | Pass |
+| Lint | `deno lint` (whole project) | Pass |
+| Format | `deno fmt --check <files of this change>` | Pass |
+| Tests | the same command as M1 plus `tests/vehicle-catalog.test.ts` | **80 passed, 0 failed** (61 integration steps) |
+
+| File | Kind | Count | Result |
+|---|---|---|---|
+| `tests/vehicle-catalog.test.ts` | New unit | 8 | 8 passed |
+| `tests/vehicle-catalog.test.ts` | New integration (real HTTP + MongoDB) | 1 test, 11 steps | Passed |
+| Previous files | Regression | 71 (50 steps) | All passed |
+
+`tests/app.test.ts` was not run: it drops the local `epic-api` database (SECURITY_REVIEW F-08).
+
+## C2. Coverage
+
+| Area | Verified |
+|---|---|
+| Validator | The §7.1 example round-trips unchanged; trimming, control-character stripping, one-decimal rounding; `null`, `""` and `[]` treated as unknown; every field's invalid value reported; numeric bounds; 24 h future limit; offset normalised to UTC; non-object `specs` |
+| C1 | Store 200 (`applied: true`); idempotent repeat; full replace removes absent fields; older `updatedAt` ⇒ 200 `applied: false` with the stored specs kept; `{}` clears. Errors: unknown keys named in `messages[]`, bad enum ⇒ 400, `updatedAt` > 24 h ahead ⇒ 400, missing or `null` specs ⇒ 400, invalid JSON ⇒ 400, > 4 KB ⇒ 413, unknown vehicle (ObjectId or `veh_*`) ⇒ `404 VEHICLE_NOT_FOUND`, owned vehicle hidden from anonymous callers exactly as `GET` |
+| C2 | `GET /vehicles/{id}/` by `_id` and by public id, and `GET /vehicles/search/`, return the specs straight after the `PUT`; a vehicle without specs omits the field |
+| C3 | Registration with `specs` stores them and ignores unknown keys; an invalid enum ⇒ 400 and no vehicle created; registration without `specs` is unchanged; a VIN without a valid check digit is accepted |
+| C4 | Assistant facts (`vehicle:<veh_*>` and `vehicle:<_id>`), the vehicle block (absent fields `"unknown"`, no VIN) and the analysis prompt input carry the specs; with no specs stored, the analysis prompt gets `specs: null`; a specs edit changes the assistant's vehicle data version |
+
+## C3. Unverified
+
+| Item | Why |
+|---|---|
+| Model behaviour with specs (does it really say "unknown"?) | No real Gemini call; only the prompt input and the instruction were checked |
+| App ↔ Backend end to end (outbox `vehicleSpecs`) | The Flutter app was not run against this backend |
+| C5/C6 catalog service and VIN proxy | Optional (P3) and not built |
+
+---
+
 # Test Report — Vehicle and Live-Data Monitoring (Backend)
 
 **Date:** 2026-12-07 · **Runtime:** Deno 2.9.4, MongoDB (local `mongod`, throwaway instance per run) · **Model:** scripted provider injected with `setSensorReferenceProvider`. **No real Gemini call was made.**

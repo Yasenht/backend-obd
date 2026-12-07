@@ -32,70 +32,13 @@ import {
   setSensorReferenceProvider,
 } from "@Jobs/sensor-reference.service.ts";
 import { syntheticJpeg } from "./fixtures/jpeg.ts";
+import { hasMongod, startMongo } from "./fixtures/mongo.ts";
 
 /* -------------------------------------------------------------------------- */
 /* Database                                                                   */
 /* -------------------------------------------------------------------------- */
 
-const hasMongod = (() => {
-  try {
-    return new Deno.Command("mongod", {
-      args: ["--version"],
-      stdout: "null",
-      stderr: "null",
-    }).outputSync().success;
-  } catch {
-    return false;
-  }
-})();
-
 const ExternalUrl = Deno.env.get("MONITORING_TEST_DATABASE_URL");
-
-const startMongo = async () => {
-  if (ExternalUrl) {
-    const Url = new URL(ExternalUrl);
-    Url.pathname = `/monitoring_it_${crypto.randomUUID().replaceAll("-", "")}`;
-    return { url: Url.toString(), stop: async () => {} };
-  }
-
-  const Dir = await Deno.makeTempDir({ prefix: "monitoring-mongo-" });
-  const Port = 27900 + Math.floor(Math.random() * 800);
-  const Process = new Deno.Command("mongod", {
-    args: [
-      "--dbpath",
-      Dir,
-      "--port",
-      String(Port),
-      "--bind_ip",
-      "127.0.0.1",
-      "--quiet",
-    ],
-    stdout: "null",
-    stderr: "null",
-  }).spawn();
-
-  for (let attempt = 0; attempt < 100; attempt++) {
-    try {
-      (await Deno.connect({ hostname: "127.0.0.1", port: Port })).close();
-      break;
-    } catch {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  }
-
-  return {
-    url: `mongodb://127.0.0.1:${Port}/monitoring_it`,
-    stop: async () => {
-      try {
-        Process.kill("SIGTERM");
-        await Process.status;
-      } catch {
-        // already stopped
-      }
-      await Deno.remove(Dir, { recursive: true }).catch(() => {});
-    },
-  };
-};
 
 /* -------------------------------------------------------------------------- */
 /* HTTP helpers                                                               */
@@ -179,7 +122,7 @@ Deno.test({
   sanitizeOps: false,
   sanitizeResources: false,
   async fn(t) {
-    const Mongo = await startMongo();
+    const Mongo = await startMongo(ExternalUrl, "monitoring_it");
 
     setEnv({
       DATABASE_CONNECTION_STRING: Mongo.url,

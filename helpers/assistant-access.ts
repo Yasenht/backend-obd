@@ -11,7 +11,7 @@
  */
 import { ObjectId } from "mongo";
 import { Store } from "@Core/common/store.ts";
-import { VehicleModel } from "@Models/vehicle.ts";
+import { registeredVehicleFilter, VehicleModel } from "@Models/vehicle.ts";
 import { VehicleProfileModel } from "@Models/health.ts";
 import {
   AssistantConversationModel,
@@ -36,6 +36,8 @@ export interface AssistantAccess {
     model: string | null;
     year: number | null;
     vin: string | null;
+    /** Stored catalog specs (VEHICLE_CATALOG_BACKEND_REQUIREMENTS.md C4). */
+    specs?: Record<string, unknown> | null;
   };
 }
 
@@ -90,7 +92,7 @@ export const ownerKeyFor = (vehicleKey: string, account?: ObjectId | null) =>
 /** Owners and descriptive facts of a registered vehicle and its profile. */
 export const loadVehicleFacts = async (vehicleKey: string) => {
   const [Vehicle, Profile] = await Promise.all([
-    VehicleModel.findOne({ id: vehicleKey.slice(8) }),
+    VehicleModel.findOne(registeredVehicleFilter(vehicleKey.slice(8))),
     VehicleProfileModel.findOne({ key: vehicleKey }),
   ]);
 
@@ -103,6 +105,7 @@ export const loadVehicleFacts = async (vehicleKey: string) => {
       model: (Vehicle?.model ?? Profile?.model ?? null) as string | null,
       year: (Vehicle?.year ?? Profile?.year ?? null) as number | null,
       vin: (Vehicle?.vin ?? Profile?.vin ?? null) as string | null,
+      specs: (Vehicle?.specs ?? null) as Record<string, unknown> | null,
     },
   };
 };
