@@ -244,13 +244,27 @@ export const normalizeDtcCodes = (values: string[]) =>
     ),
   );
 
+/** OBD modes an automatic read may name (never 04 clear or 08 control). */
+const AutomaticReadModes = /^(01|02|03|05|06|07|09|0A)$/;
+
 export const containsModifyingCommand = (command: string) => {
+  // Automatic sessions label their reads "AUTO 03/07/0A" (VM1). The prefix is
+  // read-only only when every listed part is a read mode.
+  const Auto = /^\s*AUTO\s+(.+)$/i.exec(command);
+  if (Auto) {
+    return Auto[1].split("/").some((part) =>
+      !AutomaticReadModes.test(part.trim().toUpperCase())
+    );
+  }
+
   const Normalized = command.replace(/\s+/g, "").toUpperCase();
 
   if (!Normalized) return false;
 
   if (Normalized.includes("DTCCLR")) return true;
+  // 04 = OBD clear DTCs, 14 = UDS ClearDiagnosticInformation.
   if (Normalized.startsWith("04")) return true;
+  if (Normalized.startsWith("14")) return true;
   if (Normalized.startsWith("AT")) return true;
   if (/^(2E|31|34|36|37)/.test(Normalized)) return true;
 

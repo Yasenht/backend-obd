@@ -67,6 +67,10 @@ import {
   recordDtcRead,
 } from "@Helpers/dtc-lifecycle.ts";
 import {
+  assertRateLimit,
+  validateAutomaticDetails,
+} from "@Helpers/vehicle-monitoring.ts";
+import {
   jsonByteLength,
   KB,
   optionalTimestamp,
@@ -667,10 +671,25 @@ export default class HealthController extends BaseController {
         if (ModifyingRecord) {
           return fail(
             422,
-            "READ_ONLY_VIOLATION",
-            "A scan cannot contain a modifying or ECU-configuration command.",
+            "NOT_READ_ONLY",
+            "A scan cannot contain a clearing, modifying or ECU-configuration command.",
             "rawRecords",
           );
+        }
+
+        // VM1: automatic sessions (VEHICLE_MONITORING_BACKEND_REQUIREMENTS.md)
+        // carry a structured `details` and are limited to 2 per minute.
+        const Automatic = RawBody.details?.trigger === "automatic";
+
+        if (Automatic) {
+          validateAutomaticDetails(RawBody.details);
+
+          const LimitKey = await normalizeVehicleKey(
+            ctx.router.params.vehicleId,
+          );
+          if (LimitKey) {
+            await assertRateLimit(ctx, LimitKey, "vm1", 2, 60_000);
+          }
         }
 
         const PathScanId = ctx.router.params.scanId
@@ -733,6 +752,8 @@ export default class HealthController extends BaseController {
           odometerSource: Body.odometerSource ?? null,
           userNotes: Body.userNotes ?? null,
           details: RawBody.details ?? null,
+          // Echoed exactly; the client verifies id, vehicleId and vin.
+          vehicleId: Body.vehicleId?.trim() || Profile.key,
         };
 
         const Existing = await DiagnosticScanModel.findOne({

@@ -57,6 +57,7 @@ import {
   loadMaintenanceRecords,
   loadNotifications,
   loadReports,
+  loadSensorAnomalies,
   loadSensorHistory,
   loadSessions,
   loadTrips,
@@ -64,6 +65,7 @@ import {
   type SourceType,
 } from "@Helpers/assistant-retrieval.ts";
 import type { AssistantAccess } from "@Helpers/assistant-access.ts";
+import { SensorAnomalyModel } from "@Models/vehicle-monitoring.ts";
 
 /* -------------------------------------------------------------------------- */
 /* Question classification (§9.2 rule 2)                                      */
@@ -222,6 +224,7 @@ export const vehicleDataVersion = async (vehicleKey: string) => {
     latest(CapabilitySnapshotModel),
     latest(HealthNotificationModel),
     latest(TripModel),
+    latest(SensorAnomalyModel),
   ]);
 
   return (await sha256Hex(`${vehicleKey}|${Stamps.join(",")}`)).slice(0, 16);
@@ -568,6 +571,9 @@ export const buildVehicleContext = async (
       : null,
     Has("safety") || Has("diagnostic")
       ? loadNotifications(Key, { latest: 5, explicit: false })
+      : null,
+    Has("live") || Has("history") || Has("safety") || Has("diagnostic")
+      ? loadSensorAnomalies(Key, { latest: 10 })
       : null,
     loadSensorHistory(Key, Components, {
       keys: selectSensorKeys(

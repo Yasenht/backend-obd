@@ -52,6 +52,7 @@ export const createNotification = async (input: NotificationInput) => {
       body: input.body,
       read: false,
       dedupeKey: input.dedupeKey,
+      origin: "backend",
       link: input.link,
     });
   } catch (error) {
@@ -60,16 +61,49 @@ export const createNotification = async (input: NotificationInput) => {
   }
 };
 
-/** §6.12 shape. */
-export const presentNotification = (doc: any) => ({
-  id: doc.notificationId,
-  vehicleId: doc.vehicleKey,
-  type: doc.type,
-  severity: doc.severity,
-  title: doc.title,
-  body: doc.body ?? "",
-  createdAt: new Date(doc.createdAt).toISOString(),
-  read: !!doc.read,
-  dedupeKey: doc.dedupeKey ?? null,
-  link: doc.link ?? null,
-});
+const isoOrNull = (value: unknown) =>
+  value ? new Date(value as string).toISOString() : null;
+
+/**
+ * VEHICLE_MONITORING_BACKEND_REQUIREMENTS.md §4.1 (and §6.12 of the original
+ * API). Optional fields are only included when they have a value; `anomaly`
+ * and `relatedConditionKeys` are returned as stored.
+ */
+export const presentNotification = (doc: any) => {
+  const Optional: Record<string, unknown> = {
+    conditionKey: doc.conditionKey,
+    dtcCode: doc.dtcCode,
+    system: doc.system,
+    recommendation: doc.recommendation,
+    sensorValue: doc.sensorValue,
+    sensorUnit: doc.sensorUnit,
+    odometerKm: doc.odometerKm,
+    acknowledgedAt: isoOrNull(doc.acknowledgedAt),
+    resolvedAt: isoOrNull(doc.resolvedAt),
+    resolutionNote: doc.resolutionNote,
+    anomaly: doc.anomaly,
+    relatedConditionKeys: Array.isArray(doc.relatedConditionKeys) &&
+        doc.relatedConditionKeys.length
+      ? doc.relatedConditionKeys
+      : null,
+  };
+
+  return {
+    id: doc.notificationId,
+    vehicleId: doc.vehicleKey,
+    type: doc.type,
+    severity: doc.severity,
+    title: doc.title,
+    body: doc.body ?? "",
+    createdAt: new Date(doc.createdAt).toISOString(),
+    read: !!doc.read,
+    dedupeKey: doc.dedupeKey ?? doc.clientDedupeKey ?? null,
+    origin: doc.origin ?? "backend",
+    link: doc.link ?? null,
+    ...Object.fromEntries(
+      Object.entries(Optional).filter(([, value]) =>
+        value !== null && value !== undefined
+      ),
+    ),
+  };
+};

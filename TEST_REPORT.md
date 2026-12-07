@@ -1,3 +1,50 @@
+# Test Report — Vehicle and Live-Data Monitoring (Backend)
+
+**Date:** 2026-12-07 · **Runtime:** Deno 2.9.4, MongoDB (local `mongod`, throwaway instance per run) · **Model:** scripted provider injected with `setSensorReferenceProvider`. **No real Gemini call was made.**
+
+## M1. Commands and results
+
+| Check | Command | Result |
+|---|---|---|
+| Type check | `deno check serve.ts tests/*.ts tests/fixtures/*.ts` | Pass (0 errors) |
+| Lint | `deno lint` (whole project) | Pass (no findings) |
+| Format (new/changed files) | `deno fmt --check <files of this change>` | Pass |
+| Tests | `ENV_TYPE=test deno test --unstable-raw-imports -A tests/health-backend-api.test.ts tests/obd-parser.test.ts tests/frontend-integration.test.ts tests/assistant-unit.test.ts tests/assistant-integration.test.ts tests/vehicle-monitoring-unit.test.ts tests/vehicle-monitoring-integration.test.ts`, with `FRONTEND_TEST_DATABASE_URL` pointing at a throwaway `mongod` | **71 passed, 0 failed** (50 integration steps) |
+
+`tests/app.test.ts` was again not run: it drops the local `epic-api` database (SECURITY_REVIEW F-08).
+
+| File | Kind | Count | Result |
+|---|---|---|---|
+| `tests/vehicle-monitoring-unit.test.ts` | New unit | 19 | 19 passed |
+| `tests/vehicle-monitoring-integration.test.ts` | New integration (real HTTP + MongoDB) | 1 test, 20 steps | Passed |
+| Previous files (assistant, health API, parser, frontend) | Regression | 51 (30 steps) | All passed |
+
+## M2. Coverage
+
+| Area | Verified |
+|---|---|
+| VM1 | `AUTO 03/07/0A` accepted; `AUTO 04` and UDS `14…` ⇒ `422 NOT_READ_ONLY`; invalid `details.modes` ⇒ 400; DTC lifecycle updated; `id`/`vehicleId`/`vin` echoed; third automatic session in a minute ⇒ 429 |
+| VM2–VM5 | Create 201, replay 200 unchanged, same id on another vehicle 201, repeated dedupe key allowed. Legacy global index dropped on an existing database. Idempotency-Key required and checked; `INVALID_ORIGIN`, `VEHICLE_ID_MISMATCH`, `FUTURE_TIMESTAMP`, unknown type 400, 16 KB ⇒ 413, unknown vehicle 404. Bulk update: forward-only, earliest timestamp wins, unknown ids skipped, 0 or 201 items ⇒ 400. Single update: 404 for an unknown id. `since` includes state changes; `limit`; `INVALID_SINCE` |
+| VM6–VM9 | `null` before the first save; last-writer-wins; `reminderMinutes`; vehicle mismatch; `THRESHOLD_RANGE`, `THRESHOLD_ORDER`; `null` reset |
+| VM10–VM12 | Upload, replay without a new version, signed download without a token (exact bytes, `Cache-Control`), tampered signature or other vehicle ⇒ 403, replace ⇒ old URL 404 and old bytes kept with a TTL, metadata stripped, restore ⇒ `source: default` and URL 404, repeated DELETE. Errors: `HASH_MISMATCH`, `UNSUPPORTED_MEDIA_TYPE` (magic bytes and non-multipart), `IMAGE_DIMENSIONS`, `IMAGE_DECODE_FAILED`, `IMAGE_TOO_LARGE`, missing key |
+| LM1–LM2 | Upsert through confirmed → escalated → persistent → recovered; recovered → escalated ⇒ `STATUS_REGRESSION` with the stored copy kept; `ID_MISMATCH`; vehicle mismatch; unknown type 422; `FUTURE_TIMESTAMP`; ordering and the `status`, `since` and `limit` filters; other vehicles empty |
+| LM3 | No key ⇒ `data: null`; model output validated (fuel keys, inverted and unsupported ranges dropped); request carries the profile only (no VIN); second call reuses the stored result without a model call; VM8 returns `aiSuggested`; provider failure ⇒ `503 AI_UNAVAILABLE` + `Retry-After`; 6th call in a day ⇒ 429 |
+| Assistant #14 | Own vehicle only, open episodes first, labelled as aggregates |
+| Auth | Owned vehicle: anonymous 403, other user 403, owner 200 with `account` stored; invalid token 401 |
+| H7 | Vehicle deletion removes notifications, anomalies, images and thresholds |
+
+## M3. Unverified
+
+| Item | Why |
+|---|---|
+| Real Gemini suggestions (quality, schema adherence) | No API key used |
+| Full pixel decode of uploaded JPEGs | No decoder dependency is installed (installing `jpeg-js` was not permitted in this session). The structural check rejects malformed, truncated and unsupported files, but not corrupt entropy data inside a well-formed scan |
+| App ↔ Backend end to end | The Flutter app was not run against this Backend |
+| HTTPS image URLs in production | Needs `PUBLIC_BASE_URL` (or `X-Forwarded-Proto`) on Render; locally URLs are `http:` |
+| Rate limits across several instances | `STORE_TYPE=map` is per process; use Redis in production for shared limits |
+
+---
+
 # Test Report — AI Vehicle Assistant (Backend)
 
 **Date:** 2026-12-03 · **Runtime:** Deno 2.9.4, MongoDB (local `mongod`, throwaway instance per run) · **Model:** scripted provider injected with `setAssistantModelProvider` — **no real Gemini call was made**.

@@ -3,7 +3,8 @@
  * BACKEND_API_REQUIREMENTS.md §5 — data the app syncs through its outbox:
  *  N9–N10  maintenance plan       N11  odometer readings
  *  N12–N13 trips                  N14  live recordings
- *  N15–N16 notifications          N17  capability snapshots
+ *  N17     capability snapshots
+ *  (N15–N16 notifications: controllers/health-monitoring.ts)
  *  O1      report data (optional)
  */
 import {
@@ -12,7 +13,6 @@ import {
   Get,
   type IRequestContext,
   type IRoute,
-  Patch,
   Post,
   Put,
   Response,
@@ -28,7 +28,6 @@ import {
 import { VehicleModel } from "@Models/vehicle.ts";
 import {
   CapabilitySnapshotModel,
-  HealthNotificationModel,
   HealthScoreModel,
   LiveRecordingModel,
   MaintenancePlanModel,
@@ -37,7 +36,6 @@ import {
   TripModel,
 } from "@Models/health-extended.ts";
 import {
-  decodePathValue,
   fail,
   getAccountId,
   isDuplicateKeyError,
@@ -49,7 +47,6 @@ import {
   hashBody,
   KB,
   MB,
-  parseIsoTimestamp,
   publicDoc,
   queryParams,
   readJsonBody,
@@ -67,7 +64,6 @@ import {
   validateOdometerReading,
   validateTrip,
 } from "@Helpers/health-validators.ts";
-import { presentNotification } from "@Helpers/notifications.ts";
 import { presentDtcRecord } from "@Helpers/dtc-lifecycle.ts";
 import { presentScore } from "@Helpers/health-score.ts";
 import { presentAnalysis } from "@Jobs/multi-session-analysis.service.ts";
@@ -466,83 +462,8 @@ export default class HealthSyncController extends BaseController {
     };
   }
 
-  /* ---------------------------------------------------------------------- */
-  /* N15–N16 Notifications                                                  */
-  /* ---------------------------------------------------------------------- */
-
-  @Get("/vehicles/:vehicleId/notifications")
-  public listNotifications(_route: IRoute) {
-    return {
-      handler: async (ctx: IRequestContext<RouterContext<string>>) => {
-        const Vehicle = await resolveVehicle(ctx);
-        const Since = queryParams(ctx).get("since");
-        const Filter: Record<string, any> = { vehicleKey: Vehicle.key };
-
-        if (Since) {
-          const Parsed = parseIsoTimestamp(Since, {
-            allowFutureSkewMinutes: null,
-          });
-
-          if (!Parsed.ok) {
-            return fail(
-              Status.BadRequest,
-              Parsed.code,
-              `since ${Parsed.message}.`,
-              "since",
-            );
-          }
-
-          Filter.createdAt = { $gt: Parsed.date };
-        }
-
-        const Docs = await HealthNotificationModel.find(Filter)
-          .sort({ createdAt: -1 })
-          .limit(Since ? 500 : 100);
-
-        return Response.data(Docs.map(presentNotification) as any);
-      },
-    };
-  }
-
-  @Patch("/vehicles/:vehicleId/notifications/:notificationId")
-  public markNotification(_route: IRoute) {
-    return {
-      handler: async (ctx: IRequestContext<RouterContext<string>>) => {
-        const Vehicle = await resolveVehicle(ctx);
-        const Raw = await readJsonBody(ctx, 4 * KB);
-
-        if (typeof Raw.read !== "boolean") {
-          return fail(
-            422,
-            "INVALID_FIELD",
-            "read must be a boolean.",
-            "read",
-          );
-        }
-
-        const Filter = {
-          vehicleKey: Vehicle.key,
-          notificationId: decodePathValue(ctx.router.params.notificationId),
-        };
-
-        const Existing = await HealthNotificationModel.findOne(Filter);
-
-        if (!Existing) {
-          return fail(Status.NotFound, "NOT_FOUND", "Notification not found.");
-        }
-
-        if (Existing.read !== Raw.read) {
-          await HealthNotificationModel.updateOne(Filter, {
-            $set: { read: Raw.read },
-          });
-        }
-
-        return Response.data(
-          presentNotification({ ...Existing, read: Raw.read }),
-        );
-      },
-    };
-  }
+  // N15–N16 notifications moved to controllers/health-monitoring.ts
+  // (VEHICLE_MONITORING_BACKEND_REQUIREMENTS.md VM2–VM5).
 
   /* ---------------------------------------------------------------------- */
   /* N17 Capabilities                                                       */

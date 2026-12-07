@@ -1,5 +1,51 @@
 # Changelog
 
+## Unreleased — 2026-12-07
+
+### Added — Vehicle monitoring and live-data monitoring API
+
+Implements `VEHICLE_MONITORING_BACKEND_REQUIREMENTS.md` (VM1–VM12) and `LIVE_DATA_MONITORING_BACKEND_REQUIREMENTS.md` (LM1–LM3) in `controllers/health-monitoring.ts`.
+
+- **Notifications (VM2–VM5):** `POST …/notifications` stores locally detected alerts (`origin: "local"`, required `Idempotency-Key: notification:<id>`, stored once per `(vehicleId, id)`). `PATCH …/notifications` updates states in bulk. `PATCH …/notifications/{id}` updates one. State fields only move forward, and the earliest timestamp wins. `GET …/notifications?since=&limit=` also returns items whose state changed after `since`. New types `faultStatusChanged`, `highOilTemp` and `lowFuel`. New optional fields from §4.1, plus `anomaly` and `relatedConditionKeys`, are stored and returned as given.
+- **Preferences (VM6/VM7):** per-vehicle upsert, last-writer-wins by `updatedAt`.
+- **Thresholds (VM8/VM9):** user thresholds validated against the §4.3 ranges (`THRESHOLD_RANGE`) and ordering rules (`THRESHOLD_ORDER`). `manufacturerThresholds` stays `null` until an operator loads a documented source. VM8 also returns `aiSuggested`.
+- **Vehicle images (VM10–VM12):**
+  - Multipart upload with a streamed 2 MB limit, JPEG checked by magic bytes, a SHA-256 check, a structural JPEG check, and dimension and 16 MP limits.
+  - EXIF, XMP, ICC, comment segments and trailing bytes are stripped without re-encoding.
+  - Images are stored privately with one current version per vehicle. Replaced or deleted versions are kept for 24 h (TTL).
+  - Downloads use HMAC-signed URLs valid for 15 minutes (`GET …/image/content`). The URL stops working as soon as the image is replaced or deleted.
+- **Sensor anomalies (LM1/LM2):**
+  - Episode upsert by `(vehicleId, id)` with §4.1 validation, `ID_MISMATCH` and `STATUS_REGRESSION`.
+  - History sorted by `firstDetectedAt` descending, with `since`, `status` (`open` or one status) and `limit` filters.
+- **AI reference ranges (LM3):**
+  - Server-side Gemini call behind an injectable provider. The model gets only make, model, year and the sensor keys (no VIN, no identity).
+  - The output is validated: §4.3 threshold ranges and ordering, fuel keys dropped, ranges checked for supported sensors, units and inverted values.
+  - The result is stored and reused for 30 days, and is never presented as manufacturer data.
+  - Returns `data: null` when no key is configured, and `503 AI_UNAVAILABLE` when the provider fails.
+- **AI assistant:** retrieval source #14 (sensor anomaly episodes; source type `sensor_anomaly`) for live, history, safety and diagnostic questions. It covers open episodes and the last 90 days, labelled as episode aggregates.
+- **Rate limits:** per user and vehicle, as in VM §7 and LM §10, with `429 RATE_LIMITED` and `Retry-After`.
+- **New collections:** `notificationPreferences`, `alertThresholds`, `vehicleImages`, `sensorAnomalies` (`models/vehicle-monitoring.ts`). They are included in vehicle deletion (H7) and identity migration (H6).
+- **Tests:** `tests/vehicle-monitoring-unit.test.ts` (19) and `tests/vehicle-monitoring-integration.test.ts` (20 steps against a real MongoDB).
+
+### Changed
+
+- **VM1 (`POST …/scans`):**
+  - `AUTO 03/07/0A` raw commands are accepted only when every part is a read mode.
+  - `14…` (UDS clear) is now rejected as well.
+  - The error code for a clearing or modifying command is now `422 NOT_READ_ONLY` (was `READ_ONLY_VIOLATION`).
+  - Automatic sessions (`details.trigger = "automatic"`) have their `details` validated and are limited to 2 per minute per vehicle.
+  - The response always echoes `vehicleId`.
+- **N15/N16 moved** from `controllers/health-sync.ts` to the new controller. They now use `optionalAuth` and the ownership check: an owned vehicle is `403` for anonymous callers and other users.
+  - The `since` error code is now `INVALID_SINCE`.
+  - `limit` is now 1–200 (default 100).
+  - The single-item PATCH no longer marks a notification unread (`read` only moves forward).
+- **Notification ids are unique per vehicle.** The global `notification_id_unique` index is dropped and replaced by `notification_vehicle_id_unique` the first time a monitoring endpoint runs. Server-generated alerts keep their unique `dedupeKey`; the `dedupeKey` of local alerts is stored as `clientDedupeKey`.
+
+### Security
+
+- Monitoring indexes, including the per-vehicle notification index, are awaited before the first request (SECURITY_REVIEW F-04 pattern).
+- Write audit lines contain only the vehicle id, the record id, the status and the result: never bodies, image bytes or tokens.
+
 ## Unreleased — 2026-12-03
 
 ### Added — AI Vehicle Assistant API

@@ -7,6 +7,7 @@
     "vehicle-telemetry.ts",
     "account.ts",
     "health.ts",
+    "vehicle-monitoring.ts",
     "health-extended.ts",
     "assistant.ts"
   ],

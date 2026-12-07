@@ -2,6 +2,7 @@
 import e from "validator";
 import { Mongo, ObjectId } from "mongo";
 import { AssistantVehicleModels } from "@Models/assistant.ts";
+import { MonitoringVehicleModels } from "@Models/vehicle-monitoring.ts";
 
 /**
  * Storage for the resources added by BACKEND_API_REQUIREMENTS.md §5
@@ -443,10 +444,13 @@ export const NotificationTypes = [
   "newFault",
   "recurringFault",
   "criticalFault",
+  "faultStatusChanged",
   "highCoolantTemp",
+  "highOilTemp",
   "lowBatteryVoltage",
   "highBatteryVoltage",
   "chargingSystemSuspected",
+  "lowFuel",
   "abnormalReading",
   "maintenanceUpcoming",
   "maintenanceOverdue",
@@ -464,9 +468,12 @@ export const NotificationSeverities = [
   "info",
 ] as const;
 
+export const NotificationOrigins = ["local", "backend"] as const;
+
 export const HealthNotificationSchema = e.object({
   _id: IdField,
-  notificationId: e.string().min(1).max(120),
+  // Unique per vehicle (VM3: `(vehicleId, id)`), not globally.
+  notificationId: e.string().min(1).max(200),
   vehicleKey: e.string().min(1).max(300),
   account: AccountField,
   type: e.in([...NotificationTypes]),
@@ -474,11 +481,32 @@ export const HealthNotificationSchema = e.object({
   title: e.string().min(1).max(300),
   body: e.optional(e.string().max(3000)).default(""),
   read: e.optional(e.boolean()).default(false),
+  // Server-generated alerts only: unique per vehicle (one alert per event).
   dedupeKey: NullableString(),
+  // Locally detected alerts (VM3): the app's condition key. It repeats after
+  // a cooldown, so it is stored outside the unique `dedupeKey` index.
+  clientDedupeKey: NullableString(),
+  // Missing on documents written before VM3 = "backend".
+  origin: e.optional(e.in([...NotificationOrigins])),
   link: e.optional(e.or([
     e.null(),
     e.object({ kind: e.string().max(40), ref: e.string().max(300) }),
   ])),
+  conditionKey: NullableString(),
+  dtcCode: NullableString(),
+  system: NullableString(),
+  recommendation: NullableString(),
+  sensorValue: NullableNumber(),
+  sensorUnit: NullableString(),
+  odometerKm: NullableNumber(),
+  acknowledgedAt: NullableDate(),
+  resolvedAt: NullableDate(),
+  resolutionNote: NullableString(),
+  // LIVE_DATA_MONITORING §3.2: stored and returned as-is.
+  anomaly: e.optional(e.or([e.null(), e.any()])),
+  relatedConditionKeys: e.optional(e.array(e.string().max(100)).max(20)),
+  // Last read/acknowledged/resolved change, for `GET …/notifications?since=`.
+  stateChangedAt: NullableDate(),
   ...TimestampFields,
 });
 
@@ -488,10 +516,17 @@ export const HealthNotificationModel = Mongo.model(
 );
 touchUpdatedAt(HealthNotificationModel);
 
-HealthNotificationModel.createIndex(
+/**
+ * The legacy global `notification_id_unique` index is dropped by
+ * `ensureMonitoringIndexes` (controllers/health-monitoring.ts): ids are
+ * client-generated since VM3 and only unique per vehicle.
+ */
+export const LegacyNotificationIndexes = ["notification_id_unique"];
+
+export const NotificationIndexes: any[] = [
   {
-    key: { notificationId: 1 },
-    name: "notification_id_unique",
+    key: { vehicleKey: 1, notificationId: 1 },
+    name: "notification_vehicle_id_unique",
     unique: true,
   },
   {
@@ -504,7 +539,13 @@ HealthNotificationModel.createIndex(
     key: { vehicleKey: 1, createdAt: -1 },
     name: "notification_vehicle_time",
   },
-);
+  {
+    key: { vehicleKey: 1, stateChangedAt: -1 },
+    name: "notification_vehicle_state_time",
+  },
+];
+
+HealthNotificationModel.createIndex(...NotificationIndexes);
 
 /* -------------------------------------------------------------------------- */
 /* Capability snapshots (N17)                                                 */
@@ -555,4 +596,7 @@ export const ExtendedVehicleModels = [
   CapabilitySnapshotModel,
   // AI Vehicle Assistant conversations, messages, requests and feedback.
   ...AssistantVehicleModels,
+  // Notification preferences, alert thresholds, vehicle images and sensor
+  // anomaly episodes (vehicle and live-data monitoring).
+  ...MonitoringVehicleModels,
 ];

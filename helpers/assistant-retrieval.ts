@@ -37,6 +37,10 @@ import {
 import { buildBaselineComparison } from "@Helpers/baseline.ts";
 import { currentOdometer } from "@Helpers/health-score.ts";
 import { round } from "@Helpers/health-api.ts";
+import {
+  OpenAnomalyStatuses,
+  SensorAnomalyModel,
+} from "@Models/vehicle-monitoring.ts";
 import { maskVin, truncate } from "@Helpers/assistant-config.ts";
 import type { LiveDataInput } from "@Helpers/assistant-validators.ts";
 
@@ -60,6 +64,9 @@ export const SourceTypes = [
   "notification",
   "diagnostic_report",
   "vehicle_profile",
+  // LIVE_DATA_MONITORING_BACKEND_REQUIREMENTS.md §8, source #14. The app shows
+  // unknown types without opening them.
+  "sensor_anomaly",
 ] as const;
 
 export type SourceType = typeof SourceTypes[number];
@@ -1280,6 +1287,93 @@ export const loadReports = async (
       label: `report ${iso(Report.createdAt)?.slice(0, 10) ?? ""}`.trim(),
       collectedAt: dateOf(Report.createdAt),
       kind: "vehicle_specific",
+    });
+  }
+
+  return Out;
+};
+
+/* -------------------------------------------------------------------------- */
+/* 14 Sensor anomaly history (LIVE_DATA_MONITORING §8)                        */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Sensor anomaly episodes of this vehicle only: open episodes first, then
+ * recovered ones from the last 90 days. Values are aggregates of an episode
+ * (min / max / average after confirmation), not continuous logs.
+ */
+export const loadSensorAnomalies = async (
+  vehicleKey: string,
+  options: { latest: number },
+): Promise<LoaderResult> => {
+  const Out = result();
+  const Since = new Date(Date.now() - 90 * DayMs);
+
+  const [Open, Recent] = await Promise.all([
+    SensorAnomalyModel.find({
+      vehicleKey,
+      status: { $in: [...OpenAnomalyStatuses] },
+    }).sort({ lastDetectedAt: -1 }).limit(options.latest),
+    SensorAnomalyModel.find({
+      vehicleKey,
+      status: "recovered",
+      lastDetectedAt: { $gte: Since },
+    }).sort({ lastDetectedAt: -1 }).limit(options.latest),
+  ]);
+
+  const Episodes = [...Open, ...Recent].slice(0, options.latest);
+  if (!Episodes.length) return Out;
+
+  const value = (item: unknown) =>
+    typeof item === "number" && Number.isFinite(item) ? round(item, 2) : null;
+
+  Out.blocks.push({
+    key: "sensor_anomalies",
+    priority: 55,
+    explicit: false,
+    data: {
+      note:
+        "Each item is one anomaly episode with aggregate values (min/max/average after confirmation), not a continuous log.",
+      episodes: Episodes.map((doc: any) => {
+        const Record = doc.record ?? {};
+        return {
+          ref: `sensor_anomaly:${doc.anomalyId}`,
+          sensorKey: Record.sensorKey,
+          type: Record.anomalyType,
+          severity: Record.severity,
+          maxSeverity: Record.maxSeverity,
+          status: Record.status,
+          firstDetectedAt: iso(doc.firstDetectedAt),
+          lastDetectedAt: iso(doc.lastDetectedAt),
+          recoveredAt: iso(doc.recoveredAt),
+          durationSeconds: value(Record.durationSeconds),
+          unit: untrusted(Record.unit, 16),
+          minValue: value(Record.minValue),
+          maxValue: value(Record.maxValue),
+          averageValue: value(Record.averageValue),
+          operatingCondition: untrusted(Record.operatingCondition, 100),
+          relatedDtcs: codes(Record.relatedDtcs, 20),
+          relatedScanId: untrusted(Record.relatedScanId, 120),
+        };
+      }),
+    },
+  });
+
+  for (const Doc of Episodes as any[]) {
+    const Record = Doc.record ?? {};
+    Out.evidence.push({
+      key: `sensor_anomaly:${Doc.anomalyId}`,
+      type: "sensor_anomaly",
+      id: Doc.anomalyId,
+      sensorKey: typeof Record.sensorKey === "string"
+        ? Record.sensorKey
+        : undefined,
+      label: untrusted(Record.title, 80) ??
+        `${Record.sensorKey ?? "sensor"} ${Record.anomalyType ?? ""}`.trim(),
+      value: value(Record.maxValue),
+      unit: untrusted(Record.unit, 16),
+      collectedAt: dateOf(Doc.lastDetectedAt),
+      kind: "historical",
     });
   }
 
