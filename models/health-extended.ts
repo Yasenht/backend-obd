@@ -387,6 +387,8 @@ export const TripSchema = e.object({
   // trip_summary_v1 payload (§6.9) as received.
   payload: e.any(),
   receivedAt: e.date(),
+  // Tombstone (NO1): set when the user deletes the trip; never cleared.
+  deletedAt: NullableDate(),
   ...TimestampFields,
 });
 
@@ -402,6 +404,11 @@ TripModel.createIndex(
   {
     key: { vehicleKey: 1, startedAt: -1 },
     name: "trip_vehicle_time",
+  },
+  {
+    // N13 `since` reads and the NO2 version (latest receivedAt).
+    key: { vehicleKey: 1, receivedAt: 1 },
+    name: "trip_vehicle_received",
   },
 );
 

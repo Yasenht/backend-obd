@@ -1092,9 +1092,15 @@ export const loadTrips = async (
   const Ids = options.ids ?? [];
 
   const Trips = Ids.length
-    ? await TripModel.find({ vehicleKey, tripId: { $in: Ids } })
+    ? await TripModel.find({
+      vehicleKey,
+      tripId: { $in: Ids },
+      deletedAt: null,
+    })
     : options.latest
-    ? await TripModel.find({ vehicleKey }).sort({ startedAt: -1 }).limit(
+    ? await TripModel.find({ vehicleKey, deletedAt: null }).sort({
+      startedAt: -1,
+    }).limit(
       options.latest,
     )
     : [];

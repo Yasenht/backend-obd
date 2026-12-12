@@ -803,7 +803,9 @@ export const evaluateHealthScore = async (
       SensorReadingModel.find({ vehicleKey, recordedAt: { $gte: Since30 } })
         .sort({ recordedAt: -1 })
         .limit(20000),
-      TripModel.find({ vehicleKey }).sort({ startedAt: -1 }).limit(20),
+      TripModel.find({ vehicleKey, deletedAt: null })
+        .sort({ startedAt: -1 })
+        .limit(20),
       MaintenancePlanModel.findOne({ vehicleKey }),
       MaintenanceRecordModel.find({
         vehicleKey,

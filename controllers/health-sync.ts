@@ -4,12 +4,15 @@
  *  N9–N10  maintenance plan       N11  odometer readings
  *  N12–N13 trips                  N14  live recordings
  *  N17     capability snapshots
+ * ODOMETER_SYNCHRONIZATION_BACKEND_REQUIREMENTS.md:
+ *  NO1     trip deletion          NO2–NO3 computed odometer and history
  *  (N15–N16 notifications: controllers/health-monitoring.ts)
  *  O1      report data (optional)
  */
 import {
   BaseController,
   Controller,
+  Delete,
   Get,
   type IRequestContext,
   type IRoute,
@@ -36,6 +39,7 @@ import {
   TripModel,
 } from "@Models/health-extended.ts";
 import {
+  decodePathValue,
   fail,
   getAccountId,
   isDuplicateKeyError,
@@ -51,6 +55,7 @@ import {
   queryParams,
   readJsonBody,
   readPage,
+  readSinceParam,
   reject,
   resolveIdempotencyKey,
   resolveVehicle,
@@ -64,6 +69,13 @@ import {
   validateOdometerReading,
   validateTrip,
 } from "@Helpers/health-validators.ts";
+import {
+  computeOdometer,
+  ConfirmedOdometerSources,
+  odometerDecreaseWarning,
+  selectOdometerReference,
+  toOdometerTrip,
+} from "@Helpers/odometer.ts";
 import { presentDtcRecord } from "@Helpers/dtc-lifecycle.ts";
 import { presentScore } from "@Helpers/health-score.ts";
 import { presentVehicleSpecs } from "@Helpers/vehicle-specs.ts";
@@ -84,10 +96,34 @@ const presentPlan = (doc: any) =>
     }
     : null;
 
-const presentTrip = (doc: any) => ({
-  ...doc.payload,
-  received_at: new Date(doc.receivedAt).toISOString(),
+const presentTrip = (doc: any) =>
+  doc.deletedAt
+    ? {
+      trip_id: doc.tripId,
+      deleted: true,
+      received_at: new Date(doc.receivedAt).toISOString(),
+    }
+    : {
+      ...doc.payload,
+      received_at: new Date(doc.receivedAt).toISOString(),
+    };
+
+const presentOdometerReading = (doc: any) => ({
+  km: doc.km,
+  source: doc.source,
+  recordedAt: new Date(doc.recordedAt).toISOString(),
+  receivedAt: new Date(doc.createdAt).toISOString(),
+  note: doc.note ?? null,
+  warning: doc.warning ?? null,
 });
+
+const tripDeleted = (tripId: string) =>
+  reject(
+    Status.Conflict,
+    "TRIP_DELETED",
+    `Trip '${tripId}' was deleted and cannot be submitted again.`,
+    "trip_id",
+  );
 
 const presentCapabilities = (doc: any) => ({
   ...doc.payload,
@@ -96,8 +132,8 @@ const presentCapabilities = (doc: any) => ({
   version: doc.version,
 });
 
-/** Trust order for the "last trusted reading" check (§6.11). */
-const TrustedSources = ["ecu", "manual"];
+/** Readings that form the odometer reference (§6.11, NO2). */
+const TrustedSources = [...ConfirmedOdometerSources];
 
 @Controller("/health/", {
   name: "healthSync",
@@ -272,15 +308,13 @@ export default class HealthSyncController extends BaseController {
               };
             }
 
-            const LastTrusted = await OdometerReadingModel.findOne({
+            const Before = await OdometerReadingModel.find({
               vehicleKey: Vehicle.key,
               source: { $in: TrustedSources as any },
               recordedAt: { $lt: Valid.recordedAt },
-            }).sort({ recordedAt: -1 });
+            }).project({ km: 1, source: 1, recordedAt: 1, note: 1 });
 
-            const Warning = LastTrusted && Valid.km < LastTrusted.km
-              ? "ODOMETER_DECREASED"
-              : null;
+            const Warning = odometerDecreaseWarning(Valid.km, Before as any[]);
 
             await ensureVehicleProfile(ctx, Vehicle);
 
@@ -324,31 +358,60 @@ export default class HealthSyncController extends BaseController {
 
         const Key = resolveIdempotencyKey(ctx, Valid.tripId, "trip_id");
 
+        // The same trip_id with another body is an edit, not a reused key
+        // (ODOMETER_SYNCHRONIZATION §6.1): the replay key covers the body, so
+        // only an identical body replays the stored result.
+        const ReplayKey = Key ? await hashBody([Key, Raw]) : null;
+
         return await runIdempotent(
-          { vehicleKey: Vehicle.key, scope: "trip", key: Key, body: Raw },
+          {
+            vehicleKey: Vehicle.key,
+            scope: "trip",
+            key: ReplayKey,
+            body: Raw,
+          },
           async () => {
             await ensureVehicleProfile(ctx, Vehicle);
 
             const Filter = { vehicleKey: Vehicle.key, tripId: Valid.tripId };
-            const Existing = await TripModel.findOne(Filter);
 
-            // trip_id is unique per vehicle: a resubmission is an upsert.
-            // completeness is stored as sent and never upgraded.
-            await TripModel.updateOne(
-              Filter,
-              {
-                $set: {
-                  ...Filter,
-                  ...(getAccountId(ctx) ? { account: getAccountId(ctx) } : {}),
-                  startedAt: Valid.startedAt,
-                  completeness: Valid.completeness,
-                  payload: Raw,
-                  receivedAt: new Date(),
+            // trip_id is unique per vehicle: a resubmission is an upsert and
+            // the newest one received wins. completeness is stored as sent and
+            // never upgraded. The deletedAt condition keeps a deleted trip
+            // deleted, even against a concurrent delete.
+            const upsert = () =>
+              TripModel.updateOne(
+                { ...Filter, deletedAt: null },
+                {
+                  $set: {
+                    ...Filter,
+                    ...(getAccountId(ctx)
+                      ? { account: getAccountId(ctx) }
+                      : {}),
+                    startedAt: Valid.startedAt,
+                    completeness: Valid.completeness,
+                    payload: Raw,
+                    receivedAt: new Date(),
+                  },
+                  $setOnInsert: { createdAt: new Date() },
                 },
-                $setOnInsert: { createdAt: new Date() },
-              },
-              { upsert: true },
-            );
+                { upsert: true },
+              );
+
+            let Existing = await TripModel.findOne(Filter);
+            if (Existing?.deletedAt) return tripDeleted(Valid.tripId);
+
+            try {
+              await upsert();
+            } catch (error) {
+              // Deleted or inserted concurrently: look again.
+              if (!isDuplicateKeyError(error)) throw error;
+
+              Existing = await TripModel.findOne(Filter);
+              if (Existing?.deletedAt) return tripDeleted(Valid.tripId);
+
+              await upsert();
+            }
 
             return {
               status: Existing ? Status.OK : Status.Created,
@@ -366,11 +429,20 @@ export default class HealthSyncController extends BaseController {
       handler: async (ctx: IRequestContext<RouterContext<string>>) => {
         const Vehicle = await resolveVehicle(ctx);
         const Page = readPage(ctx);
-        const Filter = { vehicleKey: Vehicle.key };
+        const Since = readSinceParam(ctx);
+
+        // With `since` (incremental read by received_at, oldest first),
+        // deletions are returned as tombstones. Without it the list keeps its
+        // original shape and leaves deleted trips out, for older app versions.
+        const Filter = Since
+          ? { vehicleKey: Vehicle.key, receivedAt: { $gte: Since } }
+          : { vehicleKey: Vehicle.key, deletedAt: null };
 
         const [Results, Total] = await Promise.all([
           TripModel.find(Filter)
-            .sort({ startedAt: -1, _id: -1 })
+            .sort(
+              Since ? { receivedAt: 1, _id: 1 } : { startedAt: -1, _id: -1 },
+            )
             .skip(Page.offset)
             .limit(Page.limit),
           TripModel.countDocuments(Filter),
@@ -378,6 +450,134 @@ export default class HealthSyncController extends BaseController {
 
         return Response.data({
           results: Results.map(presentTrip),
+          totalCount: Total,
+        });
+      },
+    };
+  }
+
+  @Delete("/vehicles/:vehicleId/trips/:tripId")
+  public deleteTrip(_route: IRoute) {
+    return {
+      handler: async (ctx: IRequestContext<RouterContext<string>>) => {
+        const Vehicle = await resolveVehicle(ctx);
+        const TripId = decodePathValue(ctx.router.params.tripId ?? "");
+
+        if (!TripId || TripId.length > 200) {
+          return fail(
+            Status.BadRequest,
+            "INVALID_FIELD",
+            "tripId must be 1–200 characters.",
+            "tripId",
+          );
+        }
+
+        // Idempotent: only the first delete sets the tombstone. receivedAt
+        // moves so that readers using `since` see the deletion. A trip the
+        // server never received has nothing to delete, and still succeeds.
+        const Now = new Date();
+
+        await TripModel.updateOne(
+          { vehicleKey: Vehicle.key, tripId: TripId, deletedAt: null },
+          { $set: { deletedAt: Now, receivedAt: Now } },
+        );
+
+        return Response.data({ tripId: TripId, deleted: true });
+      },
+    };
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* NO2–NO3 Server-computed odometer                                       */
+  /* ---------------------------------------------------------------------- */
+
+  @Get("/vehicles/:vehicleId/odometer")
+  public getOdometer(_route: IRoute) {
+    return {
+      handler: async (ctx: IRequestContext<RouterContext<string>>) => {
+        const Vehicle = await resolveVehicle(ctx);
+        const VehicleKey = Vehicle.key;
+
+        const [Readings, LastTrip] = await Promise.all([
+          OdometerReadingModel.find({
+            vehicleKey: VehicleKey,
+            source: { $in: TrustedSources as any },
+          }).project({
+            km: 1,
+            source: 1,
+            recordedAt: 1,
+            note: 1,
+            createdAt: 1,
+          }),
+          TripModel.findOne({ vehicleKey: VehicleKey })
+            .sort({ receivedAt: -1 })
+            .project({ receivedAt: 1 }),
+        ]);
+
+        const Reference = selectOdometerReference(Readings as any[]);
+
+        // Only trips from the reference on can contribute (D5a).
+        const Trips = Reference
+          ? await TripModel.find({
+            vehicleKey: VehicleKey,
+            deletedAt: null,
+            startedAt: { $gte: Reference.recordedAt },
+          }).project({
+            tripId: 1,
+            startedAt: 1,
+            "payload.ended_at": 1,
+            "payload.duration_s": 1,
+            "payload.distance.km": 1,
+          })
+          : [];
+
+        const Result = computeOdometer(
+          Readings as any[],
+          Trips.map(toOdometerTrip),
+        );
+
+        // Every write that can change the value (a reading, or a trip being
+        // stored, edited or deleted) moves this time forward, so it doubles
+        // as a monotonic version.
+        const Version = Readings.reduce(
+          (latest: number, doc: any) =>
+            Math.max(latest, new Date(doc.createdAt).getTime()),
+          LastTrip?.receivedAt ? new Date(LastTrip.receivedAt).getTime() : 0,
+        );
+
+        return Response.data({
+          ...Result,
+          reference: Result.reference
+            ? {
+              ...Result.reference,
+              recordedAt: Result.reference.recordedAt.toISOString(),
+            }
+            : null,
+          version: Version,
+          updatedAt: Version ? new Date(Version).toISOString() : null,
+        });
+      },
+    };
+  }
+
+  @Get("/vehicles/:vehicleId/odometer/history")
+  public listOdometerHistory(_route: IRoute) {
+    return {
+      handler: async (ctx: IRequestContext<RouterContext<string>>) => {
+        const Vehicle = await resolveVehicle(ctx);
+        const Page = readPage(ctx);
+        const Filter = { vehicleKey: Vehicle.key };
+
+        const [Results, Total] = await Promise.all([
+          OdometerReadingModel.find(Filter)
+            .sort({ recordedAt: -1, _id: -1 })
+            .skip(Page.offset)
+            .limit(Page.limit),
+          OdometerReadingModel.countDocuments(Filter),
+        ]);
+
+        return Response.data({
+          results: Results.map(presentOdometerReading),
           totalCount: Total,
         });
       },
