@@ -57,7 +57,7 @@ File shorthands: `ctl` = `controllers/health-assistant.ts`, `acc` = `helpers/ass
 | E-1 | Error codes and HTTP mapping | BR §17 | Tested | ctl, exc, run, cfg | Arabic default messages | I failure steps | 409/413/422/429/502/503 | — |
 | L-1 | Quotas + 429 Retry-After | BR §18.1 | Tested | acc | — | I "rate limits…" | — | Read quota per Store (map store is per instance) |
 | L-2 | One running request per conversation | BR §18.1 | Tested | exc | — | I "one running request…" | 409 CONVERSATION_BUSY | — |
-| L-3 | Idempotency semantics, ≥7 days | BR §18.3 | Tested | exc, db, `runIdempotent` | — | I A1/A7/A8/A11 replays | — | Idempotency keys (A1/A11) keep the existing 14-day TTL |
+| L-3 | Idempotency semantics, ≥7 days | BR §18.3 | Tested | exc, db, `runIdempotent` | — | I A1/A7/A8/A11 replays | — | Idempotency keys (A1/A11) keep the shared TTL (30 days since the odometer synchronization change) |
 
 ## 4. Context, Gemini, output (BR §9–§16)
 

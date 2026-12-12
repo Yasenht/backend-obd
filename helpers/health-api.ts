@@ -331,6 +331,19 @@ export const readPage = (
   };
 };
 
+/** Optional `since=<ISO>` query parameter; null when absent. */
+export const readSinceParam = (ctx: any): Date | null => {
+  const Since = queryParams(ctx).get("since");
+  if (!Since) return null;
+
+  const Parsed = parseIsoTimestamp(Since, { allowFutureSkewMinutes: null });
+  if (!Parsed.ok) {
+    return reject(400, "INVALID_SINCE", `since ${Parsed.message}.`, "since");
+  }
+
+  return Parsed.date;
+};
+
 /* -------------------------------------------------------------------------- */
 /* Value checks                                                               */
 /* -------------------------------------------------------------------------- */
@@ -371,7 +384,8 @@ export const publicDoc = (doc: any) => {
 /* Idempotency (§2.6)                                                         */
 /* -------------------------------------------------------------------------- */
 
-const IdempotencyTtlMs = 14 * 24 * 60 * 60 * 1000;
+// ODOMETER_SYNCHRONIZATION §6.6: offline devices may replay for ≥ 30 days.
+const IdempotencyTtlMs = 30 * 24 * 60 * 60 * 1000;
 const StalePendingMs = 5 * 60 * 1000;
 
 /** JSON with sorted object keys, so key order does not change the hash. */
@@ -448,7 +462,7 @@ const toResponse = (result: IdempotentResult) =>
 /**
  * Same key + same body ⇒ the original status and data, without running
  * `exec` again. Same key + different body ⇒ 409 IDEMPOTENCY_KEY_REUSED.
- * Only successful (2xx) results are remembered; keys are kept 14 days.
+ * Only successful (2xx) results are remembered; keys are kept 30 days.
  */
 export const runIdempotent = async (
   options: {

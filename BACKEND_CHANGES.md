@@ -17,7 +17,7 @@ All paths below are under `/api`. `{v}` is the app's health identity `vehicle:<s
 * **Scan save (H3)** now accepts `liveSnapshot` and `comprehensive` modes and the new fields (`pendingCodes`, `permanentCodes`, `firmwareVersion`, `odometerKm`, `odometerSource`, `userNotes`, `details`). `milOn`/`dtcCount` stay `null` when unknown, and a saved scan updates the DTC lifecycle.
 * **DTC lifecycle (H8/H9/H10)** is rebuilt from a chronological history, so replays never double-count and an old scan uploaded late cannot corrupt the "latest" state. The new lifecycle fields are returned.
 * **Health score (§7)**, **baseline (§8)**, **multi-session AI analysis (§9)** and **backend notifications (§10)** run server-side.
-* **Idempotency (§2.6)** is implemented for every POST that creates records: keys are stored for 14 days, a replay returns the original status and data, and reusing a key with a different body returns `409 IDEMPOTENCY_KEY_REUSED`.
+* **Idempotency (§2.6)** is implemented for every POST that creates records: keys are stored for 30 days (14 before ODOMETER_SYNCHRONIZATION_BACKEND_REQUIREMENTS.md §6.6), a replay returns the original status and data, and reusing a key with a different body returns `409 IDEMPOTENCY_KEY_REUSED`.
 * **Vehicle deletion (H7)** now also deletes every new resource.
 
 ## 2. Endpoint status after this change
