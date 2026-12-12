@@ -583,6 +583,49 @@ CapabilitySnapshotModel.createIndex(
   },
 );
 
+/* -------------------------------------------------------------------------- */
+/* Trip routes (TRIP_ROUTE_AND_TELEMETRY_BACKEND_REQUIREMENTS.md NR1–NR4)     */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * One uploaded part of a trip's route. Points are stored gzip-compressed and
+ * encrypted (AES-256-GCM, `iv` + `data`); only the part's time range and
+ * point count are stored in the clear, for ordering checks.
+ *
+ * Deliberately NOT in `ExtendedVehicleModels`: identity migration (H6) does
+ * not require a token, so routes are never moved to another vehicle key.
+ * Vehicle deletion (H7) deletes them explicitly.
+ */
+export const TripRoutePartSchema = e.object({
+  _id: IdField,
+  vehicleKey: e.string().min(1).max(300),
+  account: AccountField,
+  tripId: e.string().min(1).max(200),
+  part: e.number().int().min(0).max(999),
+  source: e.string().min(1).max(60),
+  last: e.boolean(),
+  pointCount: e.number().int().min(1).max(1000),
+  firstAt: e.date(),
+  lastAt: e.date(),
+  iv: e.string().min(1).max(64),
+  data: e.string().min(1).max(2_000_000),
+  ...TimestampFields,
+});
+
+export const TripRoutePartModel = Mongo.model(
+  "tripRoutePart",
+  TripRoutePartSchema,
+);
+touchUpdatedAt(TripRoutePartModel);
+
+TripRoutePartModel.createIndex(
+  {
+    key: { vehicleKey: 1, tripId: 1, part: 1 },
+    name: "trip_route_part_unique",
+    unique: true,
+  },
+);
+
 /**
  * Every collection above that is keyed by `vehicleKey`; used by vehicle
  * deletion (H7) and identity migration (H6).

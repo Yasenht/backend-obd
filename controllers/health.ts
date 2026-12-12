@@ -56,6 +56,7 @@ import {
 import {
   DtcClearEventModel,
   ExtendedVehicleModels,
+  TripRoutePartModel,
 } from "@Models/health-extended.ts";
 import {
   backfillLegacyReads,
@@ -512,6 +513,9 @@ export default class HealthController extends BaseController {
           ...ExtendedVehicleModels.map((Model: any) =>
             Model.deleteMany({ vehicleKey: Key })
           ),
+          // Routes are not in ExtendedVehicleModels (never migrated), but
+          // they go with the vehicle (TRIP_ROUTE_AND_TELEMETRY §6.5).
+          TripRoutePartModel.deleteMany({ vehicleKey: Key }),
         ]);
 
         await HealthTombstoneModel.create({

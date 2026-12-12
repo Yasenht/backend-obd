@@ -37,6 +37,7 @@ import {
   MultiSessionAnalysisModel,
   OdometerReadingModel,
   TripModel,
+  TripRoutePartModel,
 } from "@Models/health-extended.ts";
 import {
   decodePathValue,
@@ -62,6 +63,7 @@ import {
   runIdempotent,
 } from "@Helpers/health-api.ts";
 import {
+  keepTripOdometerStart,
   mergeOdometerHistory,
   validateCapabilities,
   validateLiveRecording,
@@ -390,7 +392,8 @@ export default class HealthSyncController extends BaseController {
                       : {}),
                     startedAt: Valid.startedAt,
                     completeness: Valid.completeness,
-                    payload: Raw,
+                    // The first saved odometer.start_km never changes (§3).
+                    payload: keepTripOdometerStart(Existing?.payload, Raw),
                     receivedAt: new Date(),
                   },
                   $setOnInsert: { createdAt: new Date() },
@@ -481,6 +484,13 @@ export default class HealthSyncController extends BaseController {
           { vehicleKey: Vehicle.key, tripId: TripId, deletedAt: null },
           { $set: { deletedAt: Now, receivedAt: Now } },
         );
+
+        // The route (location data) goes with the trip; the summary stays
+        // as a tombstone (owner decision T4-A, TRIP_ROUTE §6.5).
+        await TripRoutePartModel.deleteMany({
+          vehicleKey: Vehicle.key,
+          tripId: TripId,
+        });
 
         return Response.data({ tripId: TripId, deleted: true });
       },
