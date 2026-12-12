@@ -1,5 +1,48 @@
 import { GoogleGenAI } from "@google/genai";
 import { Env } from "@Core/common/mod.ts";
+import { type DtcContent, DtcResponseSchema } from "@Helpers/dtc-prompts.ts";
+
+/** The model used for DTC analysis (also part of the cache key). */
+export const dtcModelName = async () =>
+  (await Env.get("GEMINI_MODEL", true)) || "gemini-3.5-flash-lite";
+
+/**
+ * Prompt set v2 (AI_DIAGNOSTICS_AND_ASSISTANT_BACKEND_REQUIREMENTS.md §6,
+ * §8.2): one call for a group of observations. Throws `AI_NOT_CONFIGURED`
+ * without a key; an aborted signal ends the call.
+ */
+export const generateDtcAnalysis = async (call: {
+  systemInstruction: string;
+  contents: DtcContent[];
+  maxOutputTokens: number;
+  signal: AbortSignal;
+}): Promise<{ text: string; finishReason?: string }> => {
+  const ApiKey = await Env.get("GEMINI_API_KEY", true);
+
+  if (!ApiKey) throw new Error("AI_NOT_CONFIGURED");
+
+  const Client = new GoogleGenAI({ apiKey: ApiKey });
+
+  const Result = await Client.models.generateContent({
+    model: await dtcModelName(),
+    contents: call.contents,
+    config: {
+      systemInstruction: call.systemInstruction,
+      responseMimeType: "application/json",
+      // deno-lint-ignore no-explicit-any
+      responseSchema: DtcResponseSchema as any,
+      temperature: 0.2,
+      topP: 0.9,
+      maxOutputTokens: call.maxOutputTokens,
+      abortSignal: call.signal,
+    },
+  });
+
+  return {
+    text: Result.text ?? "",
+    finishReason: Result.candidates?.[0]?.finishReason,
+  };
+};
 
 export type TGeminiDtcAnalysis = {
   code: string;

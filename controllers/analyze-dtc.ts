@@ -1,6 +1,7 @@
 import {
   BaseController,
   Controller,
+  Env,
   Get,
   type IRequestContext,
   type IRoute,
@@ -11,9 +12,28 @@ import {
 import { type RouterContext, Status } from "oak";
 import { AnalyzeDtcModel, InputAnalyzeDtcSchema } from "@Models/analyze-dtc.ts";
 
-import { GeminiDtcService } from "@Jobs/gemini-dtc.service.ts";
+import {
+  dtcModelName,
+  GeminiDtcService,
+  generateDtcAnalysis,
+} from "@Jobs/gemini-dtc.service.ts";
+import {
+  analyzeDtcRequest,
+  MongoDtcCache,
+} from "@Jobs/dtc-analysis.service.ts";
+import { normalizeDtcRequest } from "@Helpers/dtc-output.ts";
+import { KB, readJsonBody } from "@Helpers/health-api.ts";
+import { fail } from "@Helpers/health.ts";
 
 import { responseValidator } from "@Core/common/validators.ts";
+
+/** §12.6: maximum request body. */
+const MaxBodyBytes = 256 * KB;
+
+/** E3-A: `DTC_ANALYSIS_PROMPT=legacy` restores the previous prompt. */
+const usesLegacyPrompt = async () =>
+  (await Env.get("DTC_ANALYSIS_PROMPT", true))?.trim().toLowerCase() ===
+    "legacy";
 
 @Controller("/analyze/dtc/", {
   name: "analyzeDtc",
@@ -39,10 +59,12 @@ export default class AnalyzeDtcController extends BaseController {
             RouterContext<string>
           >,
         ) => {
+          // Unknown fields are ignored, never rejected (§3.1).
           const Body = await BodySchema.validate(
-            await ctx.router.request.body.json(),
+            await readJsonBody(ctx, MaxBodyBytes),
             {
               name: `${route.scope}.body`,
+              deepOptions: { allowUnexpectedProps: true },
             },
           );
 
@@ -73,6 +95,21 @@ export default class AnalyzeDtcController extends BaseController {
 
                 faults: [],
               });
+          }
+
+          if (!(await usesLegacyPrompt())) {
+            const Result = await analyzeDtcRequest(
+              normalizeDtcRequest(Body),
+              {
+                model: generateDtcAnalysis,
+                modelName: await dtcModelName(),
+                cache: MongoDtcCache,
+              },
+            );
+
+            return Result.ok
+              ? Response.statusCode(Status.OK).data(Result.data)
+              : fail(Result.status, Result.code, Result.message);
           }
 
           const gemini = new GeminiDtcService();

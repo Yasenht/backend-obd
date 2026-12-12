@@ -15,10 +15,12 @@
 import {
   type AssistantLanguage,
   AssistantLimits,
+  type AssistantResponseMode,
   assistantText,
   charLength,
   DtcCodePattern,
   maskVinsInText,
+  ResponseModeLimits,
   sanitizeModelText,
   SensorKeyPattern,
   SessionIdPattern,
@@ -210,6 +212,7 @@ export const validateActions = (
     VehicleContext,
     "knownCodes" | "knownSessionIds" | "knownNotificationIds"
   >,
+  max: number = AssistantLimits.maxActions,
 ) => {
   if (!Array.isArray(raw)) return { actions: [], rejected: 0 };
 
@@ -217,7 +220,7 @@ export const validateActions = (
   let Rejected = 0;
 
   for (const Item of raw as any[]) {
-    if (Actions.length >= AssistantLimits.maxActions) break;
+    if (Actions.length >= max) break;
 
     const Type = Item?.type;
     const Label = text(Item?.label, AssistantLimits.actionLabelChars);
@@ -376,10 +379,14 @@ export interface ValidatedAnswer {
 export const normalizeAssistantOutput = (
   raw: unknown,
   context: VehicleContext,
+  /** AI_DIAGNOSTICS §5.1 caps; without a mode the contract limits apply. */
+  mode?: AssistantResponseMode,
 ): ValidatedAnswer => {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new InvalidModelOutput("output is not an object");
   }
+
+  const Caps = mode ? ResponseModeLimits[mode] : null;
 
   const Output = raw as Record<string, any>;
   const Language: AssistantLanguage = context.language;
@@ -421,7 +428,9 @@ export const normalizeAssistantOutput = (
     const Section
       of (Array.isArray(Output.sections) ? Output.sections : []) as any[]
   ) {
-    if (Sections.length >= AssistantLimits.maxSections) break;
+    if (Sections.length >= (Caps?.sections ?? AssistantLimits.maxSections)) {
+      break;
+    }
 
     const Kind = Section?.kind;
     const Text = text(Section?.text, AssistantLimits.sectionChars);
@@ -504,7 +513,7 @@ export const normalizeAssistantOutput = (
         : []),
       ...texts(
         Output.limitations,
-        AssistantLimits.maxLimitations,
+        Caps?.limitations ?? AssistantLimits.maxLimitations,
         AssistantLimits.listItemChars,
       ),
     ]),
@@ -512,19 +521,20 @@ export const normalizeAssistantOutput = (
 
   const RecommendedTests = texts(
     Output.recommendedTests,
-    AssistantLimits.maxTests,
+    Caps?.tests ?? AssistantLimits.maxTests,
     AssistantLimits.listItemChars,
   );
 
   const FollowUps = texts(
     Output.followUpQuestions,
-    AssistantLimits.maxFollowUps,
+    Caps?.followUps ?? AssistantLimits.maxFollowUps,
     200,
   );
 
   const { actions: Actions, rejected: RejectedActions } = validateActions(
     Output.suggestedActions,
     context,
+    Caps?.actions,
   );
 
   /* ---- safety ---------------------------------------------------------- */

@@ -313,7 +313,11 @@ const claimMessage = async (ctx: Ctx) => {
     requestId: Valid.requestId,
     bodyHash: await hashBody(Raw),
     language: Valid.language,
-    input: { context: Valid.context, liveData: Valid.liveData },
+    input: {
+      context: Valid.context,
+      liveData: Valid.liveData,
+      responseMode: Valid.responseMode,
+    },
     userMessage: {
       content: Valid.message,
       attachments: attachmentsFrom(Valid.context, Valid.liveData),
@@ -367,6 +371,10 @@ const claimRegenerate = async (ctx: Ctx) => {
     input: {
       context: Question!.context ?? {},
       liveData: Question!.liveData ?? { available: false, reason: null },
+      // Regenerate answers in the mode of the original question (§5.1).
+      responseMode: Question!.responseMode === "detailed"
+        ? "detailed"
+        : "concise",
     },
     target: { assistantMessage: Target, userMessage: Question },
   });

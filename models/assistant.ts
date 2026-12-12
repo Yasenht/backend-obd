@@ -172,6 +172,9 @@ export const AssistantMessageSchema = e.object({
   attachments: e.optional(e.array(e.any()).max(40)).default([]),
   context: e.optional(e.or([e.null(), e.any()])),
   liveData: e.optional(e.or([e.null(), e.any()])),
+  // User messages: the answer length the question asked for; regenerate
+  // reuses it (AI_DIAGNOSTICS_AND_ASSISTANT_BACKEND_REQUIREMENTS.md §5.1).
+  responseMode: e.optional(e.in(["concise", "detailed"])),
   feedback: NullableString(),
   errorMessage: NullableString(),
   // A regeneration in progress is hidden until it completes; the answer it

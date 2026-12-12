@@ -23,6 +23,7 @@ import {
   assistantConfig,
   type AssistantLanguage,
   type AssistantMessageKey,
+  type AssistantResponseMode,
   assistantText,
   sanitizeModelText,
   truncate,
@@ -337,6 +338,10 @@ const executeRun = async (
   const Language = Request.language as AssistantLanguage;
   const Started = Date.now();
   const Input = Request.input ?? {};
+  // AI_DIAGNOSTICS §5.1; requests stored before the mode existed: concise.
+  const Mode: AssistantResponseMode = Input.responseMode === "detailed"
+    ? "detailed"
+    : "concise";
 
   const [Conversation, UserMessage]: any[] = await Promise.all([
     AssistantConversationModel.findOne({
@@ -468,6 +473,7 @@ const executeRun = async (
       language: Language,
       summary: Summary,
       turns: Turns,
+      responseMode: Mode,
     });
 
     /* ---- generating --------------------------------------------------- */
@@ -486,6 +492,9 @@ const executeRun = async (
           systemInstruction: Prompt.systemInstruction,
           prompt,
           signal: Signal,
+          maxOutputTokens: Mode === "detailed"
+            ? Config.maxOutputTokensDetailed
+            : Config.maxOutputTokens,
           onText: !stream ? undefined : (chunk) => {
             const Safe = safePrefix(Extractor.feed(chunk));
 
@@ -561,7 +570,11 @@ const executeRun = async (
 
     let Answer;
     try {
-      Answer = normalizeAssistantOutput(JSON.parse(Result.text), Context);
+      Answer = normalizeAssistantOutput(
+        JSON.parse(Result.text),
+        Context,
+        Mode,
+      );
     } catch (error) {
       if (
         !(error instanceof InvalidModelOutput || error instanceof SyntaxError)
@@ -573,7 +586,11 @@ const executeRun = async (
         repairPrompt(Prompt.prompt, (error as Error).message),
         false,
       );
-      Answer = normalizeAssistantOutput(JSON.parse(Repaired.text), Context);
+      Answer = normalizeAssistantOutput(
+        JSON.parse(Repaired.text),
+        Context,
+        Mode,
+      );
       Tokens = {
         input: (Tokens.input ?? 0) + (Repaired.inputTokens ?? 0),
         output: (Tokens.output ?? 0) + (Repaired.outputTokens ?? 0),

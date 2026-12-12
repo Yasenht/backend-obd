@@ -21,6 +21,8 @@ import {
 import {
   type AssistantLanguage,
   AssistantLimits,
+  type AssistantResponseMode,
+  AssistantResponseModes,
   charLength,
   cleanUserText,
   DtcCodePattern,
@@ -47,6 +49,20 @@ export const validateLanguage = (value: unknown, field = "language") => {
   }
 
   return value as AssistantLanguage;
+};
+
+/** AI_DIAGNOSTICS §5.1: optional; missing means `concise`. */
+export const validateResponseMode = (value: unknown): AssistantResponseMode => {
+  if (value === undefined || value === null) return "concise";
+
+  if (!AssistantResponseModes.includes(value as AssistantResponseMode)) {
+    invalid(
+      "responseMode",
+      `must be one of: ${AssistantResponseModes.join(", ")}`,
+    );
+  }
+
+  return value as AssistantResponseMode;
 };
 
 export const validateRequestId = (value: unknown, field = "requestId") => {
@@ -216,6 +232,7 @@ export interface AssistantMessageInput {
   conversationId: string;
   message: string;
   language: AssistantLanguage;
+  responseMode: AssistantResponseMode;
   context: AssistantContextInput;
   liveData: LiveDataInput;
 }
@@ -579,6 +596,7 @@ export const validateMessageRequest = (
     conversationId: pathConversationId,
     message: Message,
     language: Language,
+    responseMode: validateResponseMode(raw.responseMode),
     context: validateContext(raw.context ?? {}),
     liveData: validateLiveData(raw.liveData),
   };

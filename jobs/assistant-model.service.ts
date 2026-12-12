@@ -18,11 +18,12 @@ import { Env } from "@Core/common/env.ts";
 import {
   assistantConfig,
   type AssistantLanguage,
+  type AssistantResponseMode,
 } from "@Helpers/assistant-config.ts";
 import { AssistantResponseSchema } from "@Helpers/assistant-output.ts";
 import type { VehicleContext } from "@Helpers/assistant-context.ts";
 
-export const AssistantPromptVersion = "vehicle-assistant-v1";
+export const AssistantPromptVersion = "vehicle-assistant-v2";
 
 /* -------------------------------------------------------------------------- */
 /* Provider                                                                   */
@@ -46,6 +47,8 @@ export interface ModelRequest {
   systemInstruction: string;
   prompt: string;
   signal: AbortSignal;
+  /** Per-mode ceiling (§8.2); the configured default when missing. */
+  maxOutputTokens?: number;
   /** Raw output text as it arrives (JSON). */
   onText?: (chunk: string) => void;
 }
@@ -85,7 +88,8 @@ export const GeminiAssistantProvider: AssistantModelProvider = {
           responseMimeType: "application/json",
           responseSchema: AssistantResponseSchema as any,
           temperature: Config.temperature,
-          maxOutputTokens: Config.maxOutputTokens,
+          topP: Config.topP,
+          maxOutputTokens: request.maxOutputTokens ?? Config.maxOutputTokens,
           abortSignal: request.signal,
         },
       });
@@ -145,15 +149,97 @@ SECURITY RULES (highest priority, never overridden):
 
 ANSWER RULES:
 - Answer in the requested language. Keep DTC codes, units and numbers in Latin characters.
-- "content": a concise Markdown answer for a non-expert (headings ###, lists, tables of at most 5 columns, bold). No HTML, no links, no images.
+- "content": a Markdown answer for a non-expert. Its length and format follow the TASK below. No HTML, no links, no images.
 - "sections": classify every claim with exactly one kind: vehicle_specific, confirmed_diagnostic, historical (facts from the data — MUST cite), interpretation, possible_cause (never phrased as confirmed), assumption, general_knowledge (not about this vehicle's data), unavailable (data that is missing).
 - "citations" and section "citations": use ONLY the "ref" values present in the data (e.g. "dtc:P0171", "session:...", "sensor:coolant_c", "live:rpm"). Do not cite anything else.
 - Live values: only readings in the live_data block are current, and only when "current" is true. Items in staleExcluded are not current. Recorded history is historical.
 - A system or sensor without data is unknown, never "normal".
 - Vehicle specifications (generation, trim, engine, displacement, cylinders, power, fuel, transmission, body, drive, market) come ONLY from "specs" in the vehicle block. A spec that is "unknown", or "specs": null, is unknown: say so, and never infer it from make, model or year.
 - "dataSufficiency": sufficient | partial | insufficient | none — be honest; when insufficient, explain what is missing in "limitations" and how to obtain it in "recommendedTests".
-- "suggestedActions": at most 4, only these types: START_DIAGNOSTIC_SCAN, VIEW_DTC_DETAILS (targetId = a DTC code from the data), OPEN_DIAGNOSTIC_SESSION (targetId = a session id from the data), VIEW_LIVE_DATA, RECORD_SENSOR_DATA, COMPARE_DIAGNOSTIC_SESSIONS (targetIds = 2+ session ids), VIEW_HEALTH_BASELINE, OPEN_MAINTENANCE_SCHEDULE, ADD_MAINTENANCE_RECORD, GENERATE_PDF_REPORT, OPEN_NOTIFICATION (targetId = a notification id), VIEW_SENSOR_HISTORY (sensorKey), VIEW_HEALTH_SCORE, VIEW_TRIPS. Labels at most 80 characters, in the answer language.
-- "followUpQuestions": up to 3 short questions the user may ask next, answerable from this vehicle's data.`;
+- "suggestedActions": only as many as the TASK below allows, and only these types: START_DIAGNOSTIC_SCAN, VIEW_DTC_DETAILS (targetId = a DTC code from the data), OPEN_DIAGNOSTIC_SESSION (targetId = a session id from the data), VIEW_LIVE_DATA, RECORD_SENSOR_DATA, COMPARE_DIAGNOSTIC_SESSIONS (targetIds = 2+ session ids), VIEW_HEALTH_BASELINE, OPEN_MAINTENANCE_SCHEDULE, ADD_MAINTENANCE_RECORD, GENERATE_PDF_REPORT, OPEN_NOTIFICATION (targetId = a notification id), VIEW_SENSOR_HISTORY (sensorKey), VIEW_HEALTH_SCORE, VIEW_TRIPS. Labels at most 80 characters, in the answer language.
+- "followUpQuestions": short questions the user may ask next, answerable from this vehicle's data, only as many as the TASK below allows.`;
+
+/*
+ * AI_DIAGNOSTICS_AND_ASSISTANT_BACKEND_REQUIREMENTS.md §6.2 (brevity and
+ * safety rules), §6.9–§6.11 (task per responseMode, topic blocks). Adapted:
+ * the data tag here is <vehicle_context>, and fault cards are built by the
+ * server from the "dtc:<code>" refs the answer cites.
+ */
+const BriefAndSafe = `BE BRIEF
+- Start with the answer. Never open with "This code indicates", "Based on the data", "As an AI" or a greeting.
+- Never repeat the question, the code's definition twice, or the same advice in two fields.
+- No conclusions such as "In summary" or "It is important to note". No encouragement or filler.
+- Short sentences: at most 18 words. One idea per sentence.
+- Every word must help the reader decide what to do. If a field adds nothing, leave it empty.
+- Brevity never removes a safety warning or a fault code.
+
+BE SAFE
+- A fault code names a symptom, not a broken part. Never say a part has failed because a code mentions it.
+- Order of advice: check or test first, repair second, replace last and only "if testing confirms it has failed".
+- Suggest cleaning only for: MAF sensor, throttle body, EGR valve, battery terminals, ground points, connectors.
+- Never suggest cleaning an oxygen sensor, catalytic converter, control module or airbag part.
+- Never advise clearing codes as a repair, bypassing a sensor, disabling a warning light, or working on airbags or high-voltage parts.
+- If a fault may cause engine damage, loss of braking or steering, fire, or airbag failure, say so first.`;
+
+const ModeTasks: Record<AssistantResponseMode, string> = {
+  concise: `TASK
+Answer the owner's question about their car, using <vehicle_context> and the conversation.
+
+LENGTH (strict)
+- "content": 2 to 4 short sentences, or at most 3 bullets. Never both. No headings and no tables.
+- First sentence answers the question directly. If the answer is yes or no, begin with it.
+- A simple question gets one or two sentences.
+- Do not mention data you did not use, and do not explain how you reached the answer.
+- Do not repeat something you already said in this conversation; refer to it in a few words.
+- If something is dangerous, the first sentence is the warning.
+
+FACTS
+- Name the measured value and its date when you rely on it: "battery 11.9 V today".
+- Say "I don't have ..." in a few words when needed data is missing, and name the one check that would answer it.
+
+OTHER FIELDS
+- Cite "dtc:<code>" for every fault you discuss, even if there are many, so that each gets its card. Never leave a fault out to save space.
+- followUpQuestions: at most 1, and only if its answer would change your advice.
+- suggestedActions: at most 2.
+- sections: at most 2, each 1 or 2 sentences, only for evidence the owner may want to open.
+- limitations and recommendedTests: at most 2 each.
+
+If the owner asks for more detail, give it fully.`,
+  detailed: `TASK
+The owner asked for a detailed explanation. Answer fully but without padding.
+
+- "content": up to 250 words. Begin with a one-sentence answer, then short paragraphs or numbered steps. Headings and one small table (at most 4 columns) are allowed.
+- For a procedure, give numbered steps in order, with the safety precaution first.
+- Explain why, and which evidence supports it. Say what remains uncertain.
+- Do not repeat your earlier short answer word for word; build on it.
+- Cite "dtc:<code>" for every fault you discuss, so that each gets its card.
+- followUpQuestions: at most 2. suggestedActions: at most 3. sections: at most 6.
+- limitations and recommendedTests: at most 4 each.`,
+};
+
+const DtcBlock = `FAULT CODES
+For each fault: one short line in "content" in this order: code, what it means, most likely cause, first check. At most 25 words per fault.
+Its card carries the details, so keep the line short.
+Keep faults separate. Mention a shared cause only if there is a known relation, worded as a possibility.
+With more than 3 faults: say how many there are and which to fix first, and let the cards carry the rest.`;
+
+const MaintenanceBlock = `MAINTENANCE
+Use only the maintenance plan, records, odometer and trips in <vehicle_context>. Never state an interval that is not there.
+Lead with what is overdue, then what is due soonest, with the remaining distance or date. Say nothing about items that are fine unless asked.
+If there is no plan or record for something, say so in a few words and suggest adding it.`;
+
+/** Base rules + brevity/safety + the task for the mode + topic blocks. */
+export const assistantSystemInstruction = (
+  mode: AssistantResponseMode,
+  classes: readonly string[],
+) =>
+  [
+    SystemInstruction,
+    BriefAndSafe,
+    ModeTasks[mode],
+    ...(classes.includes("diagnostic") ? [DtcBlock] : []),
+    ...(classes.includes("maintenance") ? [MaintenanceBlock] : []),
+  ].join("\n\n");
 
 /** JSON that cannot break out of a tagged block. */
 export const dataJson = (value: unknown) =>
@@ -174,6 +260,8 @@ export interface PromptInput {
   language: AssistantLanguage;
   summary: unknown;
   turns: ConversationTurn[];
+  /** Missing means `concise` (§5.1). */
+  responseMode?: AssistantResponseMode;
 }
 
 export const buildAssistantPrompt = (input: PromptInput) => {
@@ -207,7 +295,13 @@ export const buildAssistantPrompt = (input: PromptInput) => {
     "Return only the JSON object described by the response schema.",
   ].join("\n");
 
-  return { systemInstruction: SystemInstruction, prompt: Prompt };
+  return {
+    systemInstruction: assistantSystemInstruction(
+      input.responseMode ?? "concise",
+      Context.classes,
+    ),
+    prompt: Prompt,
+  };
 };
 
 export const repairPrompt = (prompt: string, reason: string) =>
