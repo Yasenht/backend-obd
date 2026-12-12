@@ -66,6 +66,7 @@ import {
 } from "@Helpers/assistant-retrieval.ts";
 import type { AssistantAccess } from "@Helpers/assistant-access.ts";
 import { SensorAnomalyModel } from "@Models/vehicle-monitoring.ts";
+import { DtcAnalysisCacheModel } from "@Models/analyze-dtc.ts";
 import { registeredVehicleFilter, VehicleModel } from "@Models/vehicle.ts";
 
 /* -------------------------------------------------------------------------- */
@@ -227,6 +228,8 @@ export const vehicleDataVersion = async (vehicleKey: string) => {
     latest(HealthNotificationModel),
     latest(TripModel),
     latest(SensorAnomalyModel),
+    // A new /analyze/dtc result changes the fault cards (E6-A).
+    latest(DtcAnalysisCacheModel),
     // The registered vehicle record carries `specs` (catalog C4): a specs
     // edit bumps its `updatedAt` and so invalidates cached summaries.
     vehicleKey.startsWith("vehicle:")
