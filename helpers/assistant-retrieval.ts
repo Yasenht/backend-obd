@@ -35,6 +35,7 @@ import {
   systemForDtc,
 } from "@Helpers/health.ts";
 import { buildBaselineComparison } from "@Helpers/baseline.ts";
+import { DtcAnalysisCacheModel } from "@Models/analyze-dtc.ts";
 import { currentOdometer } from "@Helpers/health-score.ts";
 import { round } from "@Helpers/health-api.ts";
 import {
@@ -400,6 +401,11 @@ export const loadDtcs = async (
 
   if (!Records.length) return { ...Out, codes: [] };
 
+  const Analyses = await storedDtcAnalyses(
+    vehicleKey,
+    Records.map((record: any) => record.code),
+  );
+
   Out.blocks.push({
     key: options.explicit ? "dtcs_referenced" : "dtc_history",
     priority: options.explicit ? 95 : 80,
@@ -421,6 +427,16 @@ export const loadDtcs = async (
       description: untrusted(record.description, 300),
       firstSeenOdometerKm: record.firstSeenOdometerKm ?? null,
       lastSeenOdometerKm: record.lastSeenOdometerKm ?? null,
+      // The /analyze/dtc result shown on the card, so the answer agrees.
+      ...(Analyses.has(record.code)
+        ? {
+          storedAnalysis: Object.fromEntries(
+            Object.entries(Analyses.get(record.code)!).map((
+              [key, value],
+            ) => [key, untrusted(value, 130)]),
+          ),
+        }
+        : {}),
     })),
   });
 
@@ -451,10 +467,71 @@ export const loadDtcs = async (
       firstSeen: iso(Record.firstSeenAt),
       lastSeen: iso(Record.lastSeenAt),
       occurrences: Record.occurrenceCount ?? null,
+      ...Analyses.get(Record.code),
     });
   }
 
   return { ...Out, codes: Records.map((record: any) => record.code) };
+};
+
+/** Card limits (AI_DIAGNOSTICS_AND_ASSISTANT_BACKEND_REQUIREMENTS.md §5.2). */
+const CardFieldChars = {
+  likelyCause: 90,
+  suspectedComponent: 60,
+  nextAction: 130,
+};
+
+/**
+ * §5.2 / owner decision E6-A: `likelyCause`, `suspectedComponent` and
+ * `nextAction` come only from a stored, unexpired /analyze/dtc result for
+ * the same car and code. Nothing is generated here; absent when none exists.
+ */
+export const storedDtcAnalyses = async (
+  vehicleKey: string,
+  codes: string[],
+) => {
+  const Fields = new Map<string, Record<string, string>>();
+  if (!codes.length) return Fields;
+
+  const Entries = await DtcAnalysisCacheModel.find({
+    vehicleKey,
+    codes: { $in: codes },
+    expiresAt: { $gt: new Date() },
+  })
+    .sort({ updatedAt: -1 })
+    .limit(20)
+    .project({ response: 1 });
+
+  for (const Entry of Entries as any[]) {
+    for (const Fault of Entry.response?.faults ?? []) {
+      if (
+        Fault?.success !== true || Fields.has(Fault.code) ||
+        !codes.includes(Fault.code)
+      ) continue;
+
+      const Card: Record<string, string> = {};
+      const LikelyCause = Fault.likelyCauses?.[0];
+      const Component = Fault.suspectedComponents?.[0]?.name;
+      const NextAction = Fault.nextAction?.text;
+
+      if (typeof LikelyCause === "string" && LikelyCause) {
+        Card.likelyCause = truncate(LikelyCause, CardFieldChars.likelyCause);
+      }
+      if (typeof Component === "string" && Component) {
+        Card.suspectedComponent = truncate(
+          Component,
+          CardFieldChars.suspectedComponent,
+        );
+      }
+      if (typeof NextAction === "string" && NextAction) {
+        Card.nextAction = truncate(NextAction, CardFieldChars.nextAction);
+      }
+
+      if (Object.keys(Card).length) Fields.set(Fault.code, Card);
+    }
+  }
+
+  return Fields;
 };
 
 /* -------------------------------------------------------------------------- */

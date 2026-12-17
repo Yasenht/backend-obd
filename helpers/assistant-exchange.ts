@@ -195,8 +195,12 @@ export interface ClaimInput {
   requestId: string;
   bodyHash: string;
   language: AssistantLanguage;
-  /** Validated context + liveData used by the run. */
-  input: { context: any; liveData: any };
+  /** Validated context + liveData + answer mode used by the run. */
+  input: {
+    context: any;
+    liveData: any;
+    responseMode?: "concise" | "detailed";
+  };
   /** message kind: the user message to store. */
   userMessage?: { content: string; attachments: any[] };
   /** regenerate kind: the answer being replaced and its question. */
@@ -278,6 +282,7 @@ export const claimExchange = async (
         // Kept for regeneration and traceability only (§16).
         context: claim.input.context,
         liveData: claim.input.liveData,
+        responseMode: claim.input.responseMode ?? "concise",
       });
       Created.push(UserMessageId!);
     }

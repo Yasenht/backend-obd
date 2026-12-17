@@ -1275,6 +1275,72 @@ Deno.test({
         },
       );
 
+      await t.step(
+        "responseMode (AI_DIAGNOSTICS §5.1): stored, applied, kept on regenerate",
+        async () => {
+          Script = streamOutput(answer({ content: "شرح مفصل عن **P0171**" }));
+          Prompts.length = 0;
+
+          const Detailed = await call(
+            "POST",
+            `${AsstA}/conversations/${ConversationId}/messages`,
+            messageBody(ConversationId, "req-mode-1", {
+              responseMode: "detailed",
+            }),
+            { "Idempotency-Key": "req-mode-1" },
+          );
+          expect(Detailed.status).toBe(200);
+          expect(Prompts[0].systemInstruction).toContain("up to 250 words");
+          expect(Prompts[0].maxOutputTokens).toBe(4096);
+
+          const Question = await AssistantMessageModel.findOne({
+            messageId: Detailed.body.data.userMessage.id,
+          });
+          expect(Question?.responseMode).toBe("detailed");
+
+          // Regenerate uses the mode of the original question.
+          Prompts.length = 0;
+          const Again = await call(
+            "POST",
+            `${AsstA}/messages/${Detailed.body.data.assistantMessage.id}/regenerate`,
+            {
+              vehicleId: KeyA,
+              conversationId: ConversationId,
+              requestId: "regen-mode-1",
+              language: "ar",
+            },
+          );
+          expect(Again.status).toBe(200);
+          expect(Prompts[0].systemInstruction).toContain("up to 250 words");
+          expect(Prompts[0].maxOutputTokens).toBe(4096);
+
+          // Missing mode: concise, with the default ceiling.
+          Prompts.length = 0;
+          const Concise = await call(
+            "POST",
+            `${AsstA}/conversations/${ConversationId}/messages`,
+            messageBody(ConversationId, "req-mode-2"),
+            { "Idempotency-Key": "req-mode-2" },
+          );
+          expect(Concise.status).toBe(200);
+          expect(Prompts[0].systemInstruction).toContain(
+            "2 to 4 short sentences",
+          );
+          expect(Prompts[0].maxOutputTokens).toBe(2048);
+
+          // The mode is part of the body compared for a reused key.
+          const Reused = await call(
+            "POST",
+            `${AsstA}/conversations/${ConversationId}/messages`,
+            messageBody(ConversationId, "req-mode-2", {
+              responseMode: "detailed",
+            }),
+            { "Idempotency-Key": "req-mode-2" },
+          );
+          expect(Reused.status).toBe(409);
+        },
+      );
+
       /* ---- A11 feedback, A15 sources, A12 suggestions ------------------ */
 
       await t.step(

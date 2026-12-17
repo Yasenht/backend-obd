@@ -28,7 +28,14 @@ export const assistantConfig = () => ({
   model: Env.getAll().GEMINI_ASSISTANT_MODEL ||
     Env.getAll().GEMINI_MODEL || "gemini-3.5-flash-lite",
   temperature: numberEnv("ASSISTANT_TEMPERATURE", 0.3),
+  /** AI_DIAGNOSTICS_AND_ASSISTANT_BACKEND_REQUIREMENTS.md §8.2. */
+  topP: 0.9,
   maxOutputTokens: numberEnv("ASSISTANT_MAX_OUTPUT_TOKENS", 2048),
+  /** Ceiling for `responseMode: "detailed"` (§8.2). */
+  maxOutputTokensDetailed: numberEnv(
+    "ASSISTANT_MAX_OUTPUT_TOKENS_DETAILED",
+    4096,
+  ),
   maxInputTokens: numberEnv("ASSISTANT_MAX_INPUT_TOKENS", 12_000),
   modelTimeoutMs: numberEnv("ASSISTANT_MODEL_TIMEOUT_MS", 90_000),
   /** A7 waits this long before answering 202 (§7 A7 timeout guidance). */
@@ -78,6 +85,31 @@ export const AssistantLimits = {
   listItemChars: 400,
   previewChars: 200,
 } as const;
+
+/**
+ * AI_DIAGNOSTICS_AND_ASSISTANT_BACKEND_REQUIREMENTS.md §5.1: the app sends
+ * `detailed` only when the question asks for it; missing means `concise`.
+ */
+export const AssistantResponseModes = ["concise", "detailed"] as const;
+export type AssistantResponseMode = typeof AssistantResponseModes[number];
+
+/**
+ * §5.1 hard caps per mode, applied after the model. The prompts ask for less
+ * (§6.9: sections at most 2 in concise mode); these only stop overshoots.
+ */
+export const ResponseModeLimits: Record<
+  AssistantResponseMode,
+  {
+    sections: number;
+    followUps: number;
+    actions: number;
+    limitations: number;
+    tests: number;
+  }
+> = {
+  concise: { sections: 3, followUps: 1, actions: 2, limitations: 2, tests: 2 },
+  detailed: { sections: 6, followUps: 2, actions: 3, limitations: 4, tests: 4 },
+};
 
 export const DtcCodePattern = /^[PCBU][0-3][0-9A-F]{3}$/;
 export const SensorKeyPattern = /^[a-z0-9_]{1,40}$/;

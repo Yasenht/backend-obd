@@ -934,3 +934,86 @@ Deno.test("assistant: the rolling summary marks user statements as user-reported
   expect(Summary.establishedFacts).toEqual(["P0300 confirmed"]);
   expect(Summary.recommendations).toEqual(["Check spark plugs", "View P0300"]);
 });
+
+/* -------------------------------------------------------------------------- */
+/* AI_DIAGNOSTICS_AND_ASSISTANT_BACKEND_REQUIREMENTS.md §5.1 responseMode     */
+/* -------------------------------------------------------------------------- */
+
+Deno.test("assistant: responseMode defaults to concise and is validated", () => {
+  expect(validateMessageRequest(baseRequest(), "cnv_1").responseMode).toBe(
+    "concise",
+  );
+  expect(
+    validateMessageRequest(baseRequest({ responseMode: "detailed" }), "cnv_1")
+      .responseMode,
+  ).toBe("detailed");
+  expect(
+    rejection(() =>
+      validateMessageRequest(baseRequest({ responseMode: "long" }), "cnv_1")
+    ),
+  ).toMatchObject({ status: 422, field: "responseMode" });
+});
+
+Deno.test("assistant: each mode gets its own task, keeping the security rules", () => {
+  const prompt = (responseMode?: "concise" | "detailed", classes?: any[]) =>
+    buildAssistantPrompt({
+      context: makeContext(classes ? { classes } : {}),
+      question: "هل بطاريتي سليمة؟",
+      language: "ar",
+      summary: null,
+      turns: [],
+      responseMode,
+    }).systemInstruction;
+
+  const Concise = prompt();
+  expect(Concise).toContain("SECURITY RULES");
+  expect(Concise).toContain("2 to 4 short sentences, or at most 3 bullets");
+  expect(Concise).toContain("No headings and no tables.");
+  expect(Concise).not.toContain("up to 250 words");
+  expect(Concise).not.toContain("headings ###");
+
+  const Detailed = prompt("detailed");
+  expect(Detailed).toContain("SECURITY RULES");
+  expect(Detailed).toContain("up to 250 words");
+  expect(Detailed).not.toContain("2 to 4 short sentences");
+
+  // Topic blocks follow the question's classes.
+  expect(prompt("concise", ["diagnostic"])).toContain("FAULT CODES");
+  expect(prompt("concise", ["diagnostic"])).not.toContain("MAINTENANCE\n");
+  expect(prompt("concise", ["maintenance"])).toContain(
+    "Never state an interval that is not there.",
+  );
+  expect(prompt("concise", ["general"])).not.toContain("FAULT CODES");
+});
+
+Deno.test("assistant: per-mode caps trim model lists but keep server notes", () => {
+  const Many = validOutput({
+    followUpQuestions: ["q1", "q2", "q3", "q4"],
+    limitations: ["l1", "l2", "l3", "l4", "l5"],
+    recommendedTests: ["t1", "t2", "t3", "t4", "t5"],
+    suggestedActions: [
+      { type: "VIEW_DTC_DETAILS", label: "a1", targetId: "P0171" },
+      { type: "VIEW_LIVE_DATA", label: "a2" },
+      { type: "VIEW_HEALTH_SCORE", label: "a3" },
+      { type: "VIEW_TRIPS", label: "a4" },
+    ],
+  });
+  const Context = makeContext({ limitations: ["server note"] });
+
+  const Concise = normalizeAssistantOutput(Many, Context, "concise");
+  expect(Concise.followUpQuestions).toEqual(["q1"]);
+  expect(Concise.recommendedTests).toEqual(["t1", "t2"]);
+  expect(Concise.suggestedActions.length).toBe(2);
+  expect(Concise.limitations).toContain("server note");
+  expect(Concise.limitations).toContain("l2");
+  expect(Concise.limitations).not.toContain("l3");
+
+  const Detailed = normalizeAssistantOutput(Many, Context, "detailed");
+  expect(Detailed.followUpQuestions).toEqual(["q1", "q2"]);
+  expect(Detailed.recommendedTests.length).toBe(4);
+  expect(Detailed.suggestedActions.length).toBe(3);
+
+  // Without a mode the contract limits apply, as before.
+  expect(normalizeAssistantOutput(Many, Context).followUpQuestions.length)
+    .toBe(4);
+});
