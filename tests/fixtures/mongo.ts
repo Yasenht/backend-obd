@@ -20,6 +20,8 @@ export const hasMongod = (() => {
 export const startMongo = async (
   externalUrl: string | undefined,
   prefix: string,
+  /** `replicaSet`: a one-member replica set, needed for transactions. */
+  options: { replicaSet?: boolean } = {},
 ) => {
   if (externalUrl) {
     const Url = new URL(externalUrl);
@@ -38,6 +40,7 @@ export const startMongo = async (
       "--bind_ip",
       "127.0.0.1",
       "--quiet",
+      ...(options.replicaSet ? ["--replSet", "rs0"] : []),
     ],
     stdout: "null",
     stderr: "null",
@@ -52,8 +55,21 @@ export const startMongo = async (
     }
   }
 
+  if (options.replicaSet) {
+    const Script =
+      `try { rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:${Port}"}]}) } catch (e) {}
+       while (!db.hello().isWritablePrimary) sleep(100);`;
+    await new Deno.Command("mongosh", {
+      args: ["--quiet", "--port", String(Port), "--eval", Script],
+      stdout: "null",
+      stderr: "null",
+    }).output();
+  }
+
   return {
-    url: `mongodb://127.0.0.1:${Port}/${prefix}`,
+    url: `mongodb://127.0.0.1:${Port}/${prefix}${
+      options.replicaSet ? "?replicaSet=rs0" : ""
+    }`,
     stop: async () => {
       try {
         Process.kill("SIGTERM");

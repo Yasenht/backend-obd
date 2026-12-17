@@ -62,6 +62,8 @@ const SearchQuerySchema = e.deepCast(e.object(
   { allowUnexpectedProps: true },
 ));
 
+const FullVinPattern = /^[A-HJ-NPR-Z0-9]{17}$/;
+
 const escapeRegExp = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -71,8 +73,13 @@ const isDuplicateKeyError = (error: unknown) =>
   "code" in error &&
   (error as { code?: number }).code === 11000;
 
+/** `null` matches vehicles without an owner; the schema has no null type. */
+// deno-lint-ignore no-explicit-any
+const ownerOrNone = (account: ObjectId | undefined): any => account ?? null;
+
+/** Without an account only ownerless vehicles match. */
 const vehicleFilter = (id: string, account: ObjectId | undefined) => ({
-  account,
+  account: ownerOrNone(account),
   $or: [
     { id },
     ...(ObjectId.isValid(id) ? [{ _id: new ObjectId(id) }] : []),
@@ -144,11 +151,25 @@ const buildSearchHandler = (route: IRoute) =>
         });
       }
 
+      // AUTHENTICATION_AND_FLEET_MANAGEMENT §24 phase 0: without a token only
+      // a complete VIN answers, and only for a vehicle without an owner. A
+      // partial or name search would list other people's vehicles.
       const Account = getAccountId(ctx);
-      const Filters: Record<string, unknown> = {
-        account: Account,
-        $and: Conditions,
-      };
+      const FullVin = [Vin, SearchTerm.toUpperCase()].find((value) =>
+        FullVinPattern.test(value)
+      );
+
+      if (!Account && !FullVin) {
+        return Response.data({
+          count: 0,
+          totalCount: Query.includeTotalCount ? 0 : undefined,
+          results: [],
+        });
+      }
+
+      const Filters: Record<string, unknown> = Account
+        ? { account: Account, $and: Conditions }
+        : { account: null, vin: FullVin };
 
       const Results = await VehicleModel
         .find(Filters)
@@ -207,7 +228,7 @@ export default class VehiclesController extends BaseController {
 
         const Account = getAccountId(ctx);
         const Existing = await VehicleModel.findOne({
-          account: Account,
+          account: ownerOrNone(Account),
           vin: Body.vin,
         });
 

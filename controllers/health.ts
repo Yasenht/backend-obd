@@ -53,6 +53,7 @@ import {
   scopeVehicleAccount,
   touchProfileScanTimes,
 } from "@Helpers/health.ts";
+import { requireAuth } from "@Helpers/auth.ts";
 import {
   DtcClearEventModel,
   ExtendedVehicleModels,
@@ -191,7 +192,9 @@ export default class HealthController extends BaseController {
   /* Vehicle profiles                                                       */
   /* ---------------------------------------------------------------------- */
 
-  @Get("/vehicles/profiles")
+  // Lists across vehicles need a signed-in account: without one this returned
+  // every profile (AUTHENTICATION_AND_FLEET_MANAGEMENT §24 phase 0).
+  @Get("/vehicles/profiles", { middlewares: [requireAuth()] })
   public listProfiles(_route: IRoute) {
     return {
       handler: async (

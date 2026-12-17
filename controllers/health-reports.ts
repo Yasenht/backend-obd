@@ -30,6 +30,7 @@ import {
   SensorReadingModel,
   VehicleProfileModel,
 } from "@Models/health.ts";
+import { requireAuth } from "@Helpers/auth.ts";
 import {
   accountFilter,
   base64ToBytes,
@@ -721,7 +722,9 @@ export default class HealthReportsController extends BaseController {
     };
   }
 
-  @Get("/sync")
+  // Without an account this returned every user's records
+  // (AUTHENTICATION_AND_FLEET_MANAGEMENT §24 phase 0).
+  @Get("/sync", { middlewares: [requireAuth()] })
   public sync(_route: IRoute) {
     return {
       handler: async (
