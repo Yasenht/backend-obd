@@ -7,6 +7,7 @@ import {
   parseQueryParams,
   Post,
   Put,
+  RawResponse,
   Response,
   Versioned,
 } from "@Core/common/mod.ts";
@@ -25,9 +26,12 @@ import {
   VehicleTelemetryModel,
 } from "@Models/vehicle-telemetry.ts";
 import { callerOf, guard } from "@Helpers/access-guard.ts";
+import { may } from "@Helpers/member-rules.ts";
+import { fleetContext, visibleVehicleIds } from "@Helpers/fleet-access.ts";
 import { recordEvent } from "@Helpers/auth.ts";
 import { claimVehicle } from "@Helpers/vehicle-claims.ts";
 import { ensureProfile, fail, getAccountId } from "@Helpers/health.ts";
+import { problem, problemBody } from "@Helpers/envelope.ts";
 import { isPlainObject, readJsonBody } from "@Helpers/health-api.ts";
 import {
   normalizeVehicleSpecs,
@@ -170,8 +174,16 @@ const buildSearchHandler = (route: IRoute) =>
         });
       }
 
-      const Filters: Record<string, unknown> = Account
-        ? { account: Account, $and: Conditions }
+      const Caller = callerOf(ctx);
+      const Filters: Record<string, unknown> = Caller
+        ? {
+          $and: [{
+            $or: [
+              { account: Caller.account._id },
+              { _id: { $in: await visibleVehicleIds(Caller) } },
+            ],
+          }, ...Conditions],
+        }
         : { account: null, vin: FullVin };
 
       const Results = await VehicleModel
@@ -190,6 +202,30 @@ const buildSearchHandler = (route: IRoute) =>
       });
     },
   });
+
+/**
+ * Who owns a newly registered vehicle (AUTHENTICATION_AND_FLEET_MANAGEMENT
+ * §10.4). A car registered by a fleet-managed account belongs to the fleet's
+ * owner: it must not leave with an employee.
+ */
+// deno-lint-ignore no-explicit-any
+const registrationOwner = async (ctx: any): Promise<ObjectId | undefined> => {
+  const Caller = callerOf(ctx);
+  if (!Caller) return undefined;
+  if (Caller.account.accountType !== "fleet_managed") {
+    return Caller.account._id;
+  }
+
+  const Context = Caller.account.managedByFleetId &&
+    await fleetContext(Caller, Caller.account.managedByFleetId);
+  if (!Context?.permissions.has("fleet.vehicles.manage")) {
+    throw RawResponse.statusCode(403).body(
+      problemBody(ctx, problem(403, "FORBIDDEN")),
+      "application/json",
+    );
+  }
+  return Context.fleet.ownerAccountId;
+};
 
 @Controller("/vehicles/", {
   name: "vehicles",
@@ -230,7 +266,7 @@ export default class VehiclesController extends BaseController {
           ? null
           : parseVehicleSpecs(RawSpecs, { unknownKeys: "ignore" });
 
-        const Account = getAccountId(ctx);
+        const Account = await registrationOwner(ctx);
         const Existing = await VehicleModel.findOne({
           account: ownerOrNone(Account),
           vin: Body.vin,
@@ -383,7 +419,13 @@ export default class VehiclesController extends BaseController {
         return Response.data({
           vehicle: Vehicle,
 
-          latestTelemetry: LatestTelemetry ?? undefined,
+          // Hidden without `live.view`, and for a claimed car when it is older
+          // than the claim (§4.2, §23).
+          latestTelemetry: LatestTelemetry && may(ctx, "live.view") &&
+              (!Vehicle.claimedAt ||
+                new Date(LatestTelemetry.createdAt) >= Vehicle.claimedAt)
+            ? LatestTelemetry
+            : undefined,
         });
       },
     });

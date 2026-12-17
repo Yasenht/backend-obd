@@ -387,6 +387,13 @@ export const TripSchema = e.object({
   // trip_summary_v1 payload (§6.9) as received.
   payload: e.any(),
   receivedAt: e.date(),
+  // Who uploaded it, and the driver when that is certain
+  // (AUTHENTICATION_AND_FLEET_MANAGEMENT §10.9).
+  recordedByAccountId: AccountField,
+  driverMemberId: e.optional(
+    // `null` first: the id validator would turn null into a new random id.
+    e.or([e.null(), e.instanceOf(ObjectId, { instantiate: true })]),
+  ),
   // Tombstone (NO1): set when the user deletes the trip; never cleared.
   deletedAt: NullableDate(),
   ...TimestampFields,
@@ -404,6 +411,10 @@ TripModel.createIndex(
   {
     key: { vehicleKey: 1, startedAt: -1 },
     name: "trip_vehicle_time",
+  },
+  {
+    key: { driverMemberId: 1, startedAt: 1 },
+    name: "trip_driver_time",
   },
   {
     // N13 `since` reads and the NO2 version (latest receivedAt).

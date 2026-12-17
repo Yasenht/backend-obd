@@ -19,6 +19,10 @@ import {
   requireVehicle,
   type VehicleGrant,
 } from "@Helpers/access.ts";
+import { type FleetContext, fleetContext } from "@Helpers/fleet-access.ts";
+import { writeAudit } from "@Helpers/fleet-service.ts";
+import { toObjectId } from "@Helpers/fleet-status.ts";
+import { ensureFleetIndexes } from "@Models/fleet.ts";
 import { RouteRules } from "@Helpers/route-rules.ts";
 import {
   logUnexpected,
@@ -51,6 +55,14 @@ const Records = {
   },
 } as const;
 
+const holds = (context: FleetContext, need: Need | undefined) =>
+  !need || context.isOwner ||
+  (need === "owner"
+    ? false
+    : typeof need === "string"
+    ? context.permissions.has(need)
+    : need.any.some((code) => context.permissions.has(code)));
+
 const stateOf = (ctx: any) => ctx?.router?.state ?? ctx?.state ?? {};
 
 /** The decision made by the guard for the vehicle of this request. */
@@ -60,6 +72,23 @@ export const grantOf = (ctx: any): VehicleGrant | null =>
 /** The signed-in caller, or null for an anonymous request. */
 export const callerOf = (ctx: any): SignedIn | null =>
   stateOf(ctx).caller ?? null;
+
+/** Membership, role and permissions of a `fleets/{id}/…` request. */
+export const fleetOf = (ctx: any): FleetContext => stateOf(ctx).fleet;
+
+/** A refused change shows someone trying: it goes to the audit log (§17.1). */
+export const auditDenial = async (ctx: any, error: Problem) => {
+  const State = stateOf(ctx);
+  const Context: FleetContext | undefined = State.fleet;
+  const Rule = RouteRules[`${State._requestScope}.${State._requestName}`];
+  if (
+    !Context || Rule?.kind !== "fleet" || !Rule.action || error.status !== 403
+  ) return;
+  await writeAudit(ctx, Context.fleet._id, Context.caller, {
+    action: Rule.action,
+    result: "denied",
+  });
+};
 
 /**
  * Checks a vehicle named in a body, with the same rules as one in a path
@@ -111,8 +140,23 @@ export const guard = () => {
           RawId = Found?.vehicleKey ?? null;
         }
 
-        if (RawId !== null && "need" in Rule) {
-          const Grant = await requireVehicle(Caller, RawId, Rule.need);
+        if (Rule.kind === "fleet") {
+          if (!Caller) throw problem(401, "UNAUTHENTICATED");
+          await ensureFleetIndexes();
+          const Id = toObjectId(ctx.params?.fleetId);
+          const Context = Id && await fleetContext(Caller, Id);
+          // The same answer for no such fleet and for someone else's (§3.5).
+          if (!Context) throw problem(404, "FLEET_NOT_FOUND");
+          ctx.state.fleet = Context;
+          if (!holds(Context, Rule.need)) throw problem(403, "FORBIDDEN");
+        }
+
+        if (
+          RawId !== null && (Rule.kind === "vehicle" || Rule.kind === "record")
+        ) {
+          const Grant = await requireVehicle(Caller, RawId, Rule.need, {
+            late: Rule.kind === "vehicle" && Rule.late,
+          });
           ctx.state.grant = Grant;
 
           // Records belong to the vehicle's owner, whoever writes them, so a
@@ -124,7 +168,9 @@ export const guard = () => {
     } catch (error) {
       if (error instanceof Problem) {
         const Denied = ctx.state.caller &&
-          ["FORBIDDEN", "VEHICLE_NOT_FOUND"].includes(error.message);
+          ["FORBIDDEN", "VEHICLE_NOT_FOUND", "FLEET_NOT_FOUND"].includes(
+            error.message,
+          );
         if (Denied) {
           await recordEvent(ctx, "access.denied", {
             accountId: ctx.state.caller.account._id,
@@ -133,6 +179,7 @@ export const guard = () => {
             targetId: `${ctx.state._requestScope}.${ctx.state._requestName}`,
           });
         }
+        await auditDenial(ctx, error);
         return writeProblem(ctx, error);
       }
       logUnexpected(ctx, "guard.failed", error);

@@ -45,6 +45,21 @@ const Messages: Record<string, string> = {
   RESET_TOKEN_INVALID: "انتهت صلاحية الطلب. ابدأ من جديد.",
   SESSION_NOT_FOUND: "هذه الجلسة غير موجودة.",
   VEHICLE_NOT_FOUND: "هذه السيارة غير موجودة.",
+  FLEET_NOT_FOUND: "هذا الأسطول غير موجود.",
+  MEMBER_NOT_FOUND: "هذا المستخدم غير موجود.",
+  ASSIGNMENT_NOT_FOUND: "هذا الإسناد غير موجود.",
+  FLEET_LIMIT_REACHED: "وصلت إلى الحد المسموح من الأساطيل.",
+  VERSION_CONFLICT: "عدّلها شخص آخر للتو.",
+  VEHICLE_NOT_OWNED: "هذه السيارة ملك حساب آخر.",
+  VEHICLE_IN_OTHER_FLEET: "السيارة في أسطول آخر.",
+  PERMISSION_EXCEEDS_OWN: "لا تستطيع منح صلاحية لا تملكها.",
+  INVALID_PERMISSIONS: "هذه الصلاحيات لا تناسب الدور.",
+  DRIVER_NEEDS_VEHICLES: "اختر سيارات محددة للسائق.",
+  MEMBER_NOT_DRIVER: "هذا المستخدم ليس سائقاً.",
+  MEMBER_STATE_CONFLICT: "أُلغي وصول هذا المستخدم نهائياً.",
+  ASSIGNMENT_OVERLAP: "السائق مسند إلى هذه السيارة في الفترة نفسها.",
+  IDEMPOTENCY_KEY_REUSED: "استُخدم هذا الطلب من قبل ببيانات مختلفة.",
+  INVALID_SAMPLE: "لقطة غير صالحة.",
 };
 
 export interface ProblemItem {

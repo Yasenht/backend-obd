@@ -4,6 +4,7 @@
     "analyze-dtc.ts",
     "vehicles.ts",
     "auth.ts",
+    "fleets.ts",
     "health.ts",
     "health-sensors.ts",
     "health-maintenance.ts",

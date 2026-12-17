@@ -11,7 +11,8 @@ import { Mongo, ObjectId } from "mongo";
 
 const IdField = () => e.optional(e.instanceOf(ObjectId, { instantiate: true }));
 const RefField = () => e.instanceOf(ObjectId, { instantiate: true });
-const NullableRef = () => e.optional(e.or([RefField(), e.null()]));
+// `null` first: the id validator would turn null into a new random id.
+const NullableRef = () => e.optional(e.or([e.null(), RefField()]));
 const NullableDate = () => e.optional(e.or([e.date(), e.null()]));
 const NullableText = (max: number) =>
   e.optional(e.or([e.string().max(max), e.null()]));

@@ -8,6 +8,7 @@
  * permission of the closest listed route (owner decision F7).
  */
 import type { Need } from "@Helpers/access.ts";
+import type { AuditAction } from "@Models/fleet.ts";
 
 export type RouteRule =
   /** No check: the status pages and signed file URLs. */
@@ -27,6 +28,15 @@ export type RouteRule =
     signedIn?: boolean;
     /** Records belong to the caller, not to the vehicle's owner. */
     personal?: boolean;
+    /** Uploads: also within 7 days after an assignment ended (§10.10). */
+    late?: boolean;
+  }
+  /** `fleets/{id}/…`: an active member, with a permission if named. */
+  | {
+    kind: "fleet";
+    need?: Need;
+    /** Refused attempts are written to the fleet's audit log (§17.1). */
+    action?: AuditAction;
   }
   /** A record addressed by its own id; the vehicle is read from it. */
   | {
@@ -37,8 +47,14 @@ export type RouteRule =
 
 const vehicle = (
   need: Need,
-  options: { signedIn?: boolean; personal?: boolean } = {},
+  options: { signedIn?: boolean; personal?: boolean; late?: boolean } = {},
 ): RouteRule => ({ kind: "vehicle", param: "vehicleId", need, ...options });
+
+const fleet = (need?: Need, action?: AuditAction): RouteRule => ({
+  kind: "fleet",
+  need,
+  action,
+});
 
 const byId = (need: Need): RouteRule => ({
   kind: "vehicle",
@@ -99,7 +115,7 @@ export const RouteRules: Record<string, RouteRule> = {
   "health.getFreezeFrame": vehicle({
     any: ["diagnostics.history", "diagnostics.run"],
   }), // F7
-  "health.createScan": vehicle("diagnostics.run"),
+  "health.createScan": vehicle("diagnostics.run", { late: true }),
   "health.putScan": vehicle("diagnostics.run"), // F7
   "health.updateScanAnalysis": vehicle({
     any: ["diagnostics.run", "diagnostics.history"],
@@ -178,11 +194,11 @@ export const RouteRules: Record<string, RouteRule> = {
   "healthSync.listOdometerHistory": vehicle("vehicle.view"), // F7
   "healthSync.submitOdometer": vehicle({
     any: ["odometer.update", "trips.record"],
-  }),
+  }, { late: true }),
   "healthSync.listTrips": vehicle({ any: ["trips.record", "health.history"] }),
-  "healthSync.submitTrip": vehicle("trips.record"),
+  "healthSync.submitTrip": vehicle("trips.record", { late: true }),
   "healthSync.deleteTrip": vehicle("trips.record"),
-  "healthSync.submitLiveRecording": vehicle("live.view"),
+  "healthSync.submitLiveRecording": vehicle("live.view", { late: true }),
   "healthSync.putCapabilities": vehicle("diagnostics.run"),
   "healthSync.reportData": vehicle("reports.generate"),
 
@@ -196,7 +212,7 @@ export const RouteRules: Record<string, RouteRule> = {
   "healthMonitoring.listNotifications": vehicle("health.history"),
   "healthMonitoring.createNotification": vehicle({
     any: ["live.view", "diagnostics.run"],
-  }),
+  }, { late: true }),
   "healthMonitoring.updateNotificationStates": vehicle("health.history"),
   "healthMonitoring.updateNotificationState": vehicle("health.history"),
   "healthMonitoring.getPreferences": vehicle("vehicle.view", {
@@ -215,6 +231,37 @@ export const RouteRules: Record<string, RouteRule> = {
   "healthMonitoring.listAnomalies": vehicle("health.history"),
   "healthMonitoring.putAnomaly": vehicle("live.view"),
   "healthMonitoring.suggestReference": vehicle("live.view"),
+
+  // Fleets (§12). Every list covers only the vehicles the caller can reach.
+  "fleets.createFleet": Account,
+  "fleets.getFleet": fleet(),
+  "fleets.updateFleet": fleet("owner", "fleet.update"),
+  "fleets.overview": fleet("fleet.stats.view"),
+  "fleets.listVehicles": fleet("vehicle.view"),
+  "fleets.getVehicle": fleet("vehicle.view"),
+  "fleets.addVehicle": fleet("fleet.vehicles.manage", "vehicle.add"),
+  "fleets.updateVehicle": fleet("fleet.vehicles.manage", "vehicle.update"),
+  "fleets.removeVehicle": fleet("fleet.vehicles.manage", "vehicle.remove"),
+  "fleets.listMembers": fleet({
+    any: ["fleet.users.manage", "fleet.assignments.manage"],
+  }),
+  "fleets.createMember": fleet("fleet.users.manage", "member.create"),
+  "fleets.updateMember": fleet(
+    "fleet.users.manage",
+    "member.permission_change",
+  ),
+  "fleets.activateMember": fleet("fleet.users.manage", "member.activate"),
+  "fleets.suspendMember": fleet("fleet.users.manage", "member.suspend"),
+  "fleets.resetAccess": fleet("fleet.users.manage", "member.reset_access"),
+  "fleets.listAssignments": fleet("fleet.assignments.manage"),
+  "fleets.createAssignment": fleet(
+    "fleet.assignments.manage",
+    "assignment.create",
+  ),
+  "fleets.endAssignment": fleet("fleet.assignments.manage", "assignment.end"),
+  "fleets.alerts": fleet("health.history"),
+  "fleets.report": fleet("fleet.stats.view"),
+  "fleets.audit": fleet("fleet.audit.view"),
 
   // Assistant: conversations belong to the caller, not to the vehicle
   "healthAssistant.createConversation": Assistant,

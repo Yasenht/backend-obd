@@ -6,7 +6,7 @@
  */
 import "../index.d.ts";
 import { expect } from "expect";
-import { Env, Loader } from "@Core/common/mod.ts";
+import { Env, Loader, Store } from "@Core/common/mod.ts";
 import { Server as RouteServer } from "@Core/common/mod.ts";
 import { APIController } from "@Core/controller.ts";
 import { createAppServer } from "@Core/server.ts";
@@ -15,6 +15,18 @@ import { RouteRules } from "@Helpers/route-rules.ts";
 import { releaseQuarantine } from "@Helpers/vehicle-claims.ts";
 import { VehicleModel } from "@Models/vehicle.ts";
 import { DiagnosticScanModel } from "@Models/health.ts";
+import { TripModel } from "@Models/health-extended.ts";
+import {
+  AssignmentModel,
+  FleetAuditModel,
+  FleetVehicleModel,
+  MembershipModel,
+} from "@Models/fleet.ts";
+import {
+  effectivePermissions,
+  Permissions,
+  RoleCeilings,
+} from "@Helpers/permissions.ts";
 import { hasMongod, startMongo } from "./fixtures/mongo.ts";
 import { emailsSettled, sendEmail, setEmailTransport } from "@Helpers/email.ts";
 import {
@@ -155,6 +167,8 @@ Deno.test({
       JWT_SECRET: "auth-fleet-integration-secret-0123456789abcdef",
       GEMINI_API_KEY: "",
       RATE_LIMITER_ENABLED: "0",
+      FLEET_STATUS_CACHE_SECONDS: "0",
+      ROUTE_ENCRYPTION_KEY: btoa("0123456789abcdef0123456789abcdef"),
     };
 
     setEmailTransport((email) => {
@@ -893,7 +907,7 @@ Deno.test({
           source: "phone_gps",
           points: [[1765440000000, 24.7, 46.6]],
         }, Tokens.a);
-        expect(Part.code ?? Part.status).toBe("ROUTES_UNAVAILABLE");
+        expect([Part.status, Part.data.stored]).toEqual([200, 1]);
       });
 
       await t.step("claiming a car hides its older records", async () => {
@@ -978,6 +992,1041 @@ Deno.test({
           }
         },
       );
+
+      /* ---- §25.2 fleets and isolation -------------------------------- */
+
+      const DriverDefaults = [
+        "vehicle.view",
+        "odometer.update",
+        "diagnostics.run",
+        "dtc.read",
+        "live.view",
+        "health.history",
+        "maintenance.view",
+        "trips.record",
+        "garage.use",
+      ];
+      const Temporary = "k7fm-92xq-tbhd";
+      let Fleet: any;
+      const Cars: any[] = [];
+      const People: Record<string, any> = {};
+
+      /** Requests of the test never reach the per-minute limits. */
+      const as = async (
+        who: string,
+        method: string,
+        path: string,
+        body?: unknown,
+        headers: Record<string, string> = {},
+      ) => {
+        await resetLimits();
+        (Store as any).map.clear();
+        return await call(method, path, body, { ...Tokens[who], ...headers });
+      };
+      const fleetPath = (path = "") => `/fleets/${Fleet.id}${path}`;
+      const carPath = (index: number) =>
+        `/health/vehicles/vehicle%3A${Cars[index]._id}`;
+
+      const member = (
+        username: string,
+        role: string,
+        extra: Record<string, unknown> = {},
+      ) => ({
+        displayName: username,
+        username,
+        temporaryPassword: Temporary,
+        phone: "+218920000000",
+        role,
+        permissions: DriverDefaults,
+        allVehicles: false,
+        vehicleIds: [],
+        ...extra,
+      });
+
+      /** Signs in with the temporary password and sets an own one. */
+      const activate = async (username: string) => {
+        await resetLimits();
+        const First = await signIn(username, Temporary);
+        expect(First.account.mustChangePassword).toBe(true);
+        expect(
+          (await call("GET", fleetPath(), undefined, bearer(First.accessToken)))
+            .code,
+        ).toBe("PASSWORD_CHANGE_REQUIRED");
+        const Changed = await call("POST", "/auth/password/change", {
+          currentPassword: Temporary,
+          newPassword: Password,
+        }, bearer(First.accessToken));
+        expect(Changed.status).toBe(200);
+        Tokens[username] = bearer(Changed.data.accessToken);
+        return Changed.data.account;
+      };
+
+      await t.step("fleet: create once, one per account, edit", async () => {
+        Tokens.boss = bearer((await signUp("boss")).accessToken);
+        Tokens.rival = bearer((await signUp("rival")).accessToken);
+        expect((await as("boss", "GET", "/auth/me")).data.canCreateFleet)
+          .toBe(true);
+
+        const Body = {
+          name: "Example Delivery",
+          organization: "Example Co.",
+          description: null,
+          contactEmail: null,
+          contactPhone: "+218910000000",
+          businessType: "delivery",
+        };
+        const Key = { "Idempotency-Key": "fleet-1" };
+        const Created = await as("boss", "POST", "/fleets/", Body, Key);
+        expect(Created.status).toBe(201);
+        Fleet = Created.data;
+        expect(Fleet).toMatchObject({
+          name: "Example Delivery",
+          owner: { displayName: "boss" },
+          version: 1,
+          status: "active",
+        });
+
+        // The same key: the same fleet. Another body: refused.
+        const Replayed = await as("boss", "POST", "/fleets/", Body, Key);
+        expect([Replayed.status, Replayed.data.id]).toEqual([201, Fleet.id]);
+        expect(
+          (await as("boss", "POST", "/fleets/", { ...Body, name: "X" }, Key))
+            .code,
+        ).toBe("IDEMPOTENCY_KEY_REUSED");
+        expect((await as("boss", "POST", "/fleets/", Body)).code)
+          .toBe("FLEET_LIMIT_REACHED");
+
+        const Me = (await as("boss", "GET", "/auth/me")).data;
+        expect(Me.canCreateFleet).toBe(false);
+        expect(Me.memberships[0]).toMatchObject({
+          fleetId: Fleet.id,
+          role: "owner",
+          allVehicles: true,
+          permissions: [...Permissions],
+        });
+
+        const Edit = { ...Body, description: "City orders", version: 1 };
+        const Updated = await as("boss", "PATCH", fleetPath(), Edit);
+        expect([Updated.data.version, Updated.data.description])
+          .toEqual([2, "City orders"]);
+        expect((await as("boss", "PATCH", fleetPath(), Edit)).code)
+          .toBe("VERSION_CONFLICT");
+
+        await as("rival", "POST", "/fleets/", Body);
+      });
+
+      await t.step("fleet vehicles: add, edit, ownership rules", async () => {
+        for (let index = 0; index < 3; index++) {
+          Cars.push(
+            (await as("boss", "POST", "/vehicles/", {
+              vin: `JTDBR32E72000000${index}`,
+              vehicle_name: `Van ${index + 1}`,
+            })).data,
+          );
+          const Added = await as(
+            "boss",
+            "PUT",
+            fleetPath(`/vehicles/${Cars[index]._id}`),
+            { plate: `5-1234${index}`, color: "White", notes: null },
+          );
+          expect(Added.status).toBe(200);
+          // Nothing is known about the car yet: null, not 0.
+          expect(Added.data).toMatchObject({
+            plate: `5-1234${index}`,
+            odometerKm: null,
+            activeFaults: null,
+            overdueMaintenance: null,
+            healthScore: null,
+            location: null,
+          });
+        }
+        // Repeating a PUT is safe.
+        expect(
+          (await as("boss", "PUT", fleetPath(`/vehicles/${Cars[0]._id}`), {
+            plate: "5-12340",
+            color: "White",
+            notes: null,
+          })).status,
+        ).toBe(200);
+        expect(
+          (await as("boss", "GET", fleetPath("/vehicles"))).data.totalCount,
+        )
+          .toBe(3);
+
+        // Someone else's car is unknown.
+        expect(
+          (await as("boss", "PUT", fleetPath(`/vehicles/${CarA._id}`), {}))
+            .code,
+        ).toBe("VEHICLE_NOT_FOUND");
+
+        const Found = await as(
+          "boss",
+          "GET",
+          fleetPath("/vehicles?search=van%202&state=unavailable"),
+        );
+        expect(Found.data.results.map((item: any) => item.vehicle._id))
+          .toEqual([Cars[1]._id]);
+        // A pattern is text, not a regular expression.
+        expect(
+          (await as("boss", "GET", fleetPath("/vehicles?search=.*"))).data
+            .totalCount,
+        ).toBe(0);
+        expect((await as("boss", "GET", fleetPath("/vehicles?state=x"))).code)
+          .toBe("INVALID_REQUEST");
+      });
+
+      await t.step("members: create once, roles and ceilings", async () => {
+        const path = fleetPath("/members");
+        const Body = member("driver.omar", "driver", {
+          vehicleIds: [Cars[0]._id],
+        });
+        const Key = { "Idempotency-Key": "member-1" };
+        const [One, Two] = await Promise.all([
+          call("POST", path, Body, { ...Tokens.boss, ...Key }),
+          call("POST", path, Body, { ...Tokens.boss, ...Key }),
+        ]);
+        expect([One, Two].some((item) => item.status === 201)).toBe(true);
+        expect([One, Two].every((item) => [201, 503].includes(item.status)))
+          .toBe(true);
+        const Again = await as("boss", "POST", path, Body, Key);
+        expect(Again.status).toBe(201);
+        People.omar = Again.data;
+        expect(People.omar).toMatchObject({
+          username: "driver.omar",
+          status: "pending_activation",
+          vehicleIds: [Cars[0]._id],
+          emailVerified: false,
+        });
+        expect(JSON.stringify(Again.body)).not.toContain(Temporary);
+        expect(
+          await AccountModel.countDocuments({ username: "driver.omar" }),
+        ).toBe(1);
+
+        const refused = async (body: unknown) => {
+          const Answer = await as("boss", "POST", path, body);
+          return [Answer.status, Answer.code, Answer.body.messages[0].field];
+        };
+        expect(await refused(Body))
+          .toEqual([409, "USERNAME_TAKEN", "username"]);
+        expect(await refused(member("x.one", "driver", { allVehicles: true })))
+          .toEqual([422, "DRIVER_NEEDS_VEHICLES", undefined]);
+        expect(
+          await refused(
+            member("x.two", "driver", { permissions: ["fleet.users.manage"] }),
+          ),
+        ).toEqual([422, "INVALID_PERMISSIONS", undefined]);
+        expect(await refused(member("x.three", "owner")))
+          .toEqual([403, "FORBIDDEN", undefined]);
+        expect(
+          await refused(member("x.four", "driver", { vehicleIds: [CarA._id] })),
+        ).toEqual([404, "VEHICLE_NOT_FOUND", undefined]);
+        expect(
+          await refused(member("x.five", "driver", { temporaryPassword: "x" })),
+        ).toEqual([422, "WEAK_PASSWORD", "temporaryPassword"]);
+
+        People.huda = (await as(
+          "boss",
+          "POST",
+          path,
+          member("huda", "manager", {
+            permissions: [
+              ...DriverDefaults,
+              "diagnostics.history",
+              "fleet.users.manage",
+              "fleet.vehicles.manage",
+              "fleet.assignments.manage",
+              "fleet.stats.view",
+              "fleet.audit.view",
+            ],
+            vehicleIds: [Cars[0]._id, Cars[1]._id],
+          }),
+        )).data;
+        People.viewer = (await as(
+          "boss",
+          "POST",
+          path,
+          member("viewer.1", "viewer", {
+            permissions: ["vehicle.view", "health.history", "maintenance.view"],
+            allVehicles: true,
+          }),
+        )).data;
+        People.sami = (await as(
+          "boss",
+          "POST",
+          path,
+          member("driver.sami", "driver", {
+            permissions: [...DriverDefaults, "dtc.clear", "fuel.view"],
+          }),
+        )).data;
+
+        const Omar = await activate("driver.omar");
+        expect(Omar.memberships[0]).toMatchObject({
+          role: "driver",
+          allVehicles: false,
+          vehicleIds: [Cars[0]._id],
+          status: "active",
+        });
+        await activate("huda");
+        await activate("viewer.1");
+        await activate("driver.sami");
+        const List = await as("boss", "GET", path);
+        expect(List.data.totalCount).toBe(5);
+        expect(
+          List.data.results.every((item: any) => item.status === "active"),
+        ).toBe(true);
+      });
+
+      await t.step("nobody gains more than they hold (§10.8)", async () => {
+        const edit = async (who: string, target: any, body: unknown) => {
+          const Answer = await as(
+            who,
+            "PATCH",
+            fleetPath(`/members/${target.memberId}`),
+            body,
+          );
+          return Answer.code ?? Answer.status;
+        };
+        const access = (person: any, extra = {}) => ({
+          role: person.role,
+          permissions: person.permissions,
+          allVehicles: person.allVehicles,
+          vehicleIds: person.vehicleIds,
+          ...extra,
+        });
+
+        const Boss = (await as("boss", "GET", fleetPath("/members"))).data
+          .results.find((item: any) => item.role === "owner");
+        const create = async (body: unknown) =>
+          (await as("huda", "POST", fleetPath("/members"), body)).code;
+
+        expect(await create(member("y.one", "manager"))).toBe("FORBIDDEN");
+        expect(await edit("huda", Boss, access(People.sami))).toBe("FORBIDDEN");
+        expect(await edit("huda", People.huda, access(People.huda)))
+          .toBe("FORBIDDEN");
+        expect(await edit("boss", Boss, access(People.sami))).toBe("FORBIDDEN");
+        expect(
+          await create(
+            member("y.two", "driver", { permissions: ["dtc.clear"] }),
+          ),
+        ).toBe("PERMISSION_EXCEEDS_OWN");
+        expect(
+          await create(
+            member("y.three", "viewer", {
+              permissions: ["vehicle.view"],
+              allVehicles: true,
+            }),
+          ),
+        ).toBe("PERMISSION_EXCEEDS_OWN");
+        // Van 3 is in the fleet, but outside Huda's set.
+        expect(
+          await create(
+            member("y.four", "driver", { vehicleIds: [Cars[2]._id] }),
+          ),
+        ).toBe("VEHICLE_NOT_FOUND");
+
+        // Sami holds dtc.clear, which Huda lacks: saving him still works, and
+        // Van 3, which she cannot see, is left alone.
+        expect(
+          await edit(
+            "boss",
+            People.sami,
+            access(People.sami, { vehicleIds: [Cars[2]._id] }),
+          ),
+        ).toBe(200);
+        expect(
+          await edit(
+            "huda",
+            People.sami,
+            access(People.sami, { vehicleIds: [Cars[1]._id] }),
+          ),
+        ).toBe(200);
+        const Sami = (await as("driver.sami", "GET", "/auth/me")).data
+          .memberships[0];
+        expect(Sami.vehicleIds.toSorted())
+          .toEqual([Cars[1]._id, Cars[2]._id].toSorted());
+        expect(Sami.permissions).toContain("dtc.clear");
+        const Seen = (await as("huda", "GET", fleetPath("/members"))).data
+          .results.find((item: any) => item.username === "driver.sami");
+        expect(Seen.vehicleIds).toEqual([Cars[1]._id]);
+
+        for (const Who of ["driver.omar", "viewer.1"]) {
+          expect(
+            (await as(Who, "POST", fleetPath("/members"), {})).code,
+          ).toBe("FORBIDDEN");
+        }
+      });
+
+      await t.step("reach and masking per role", async () => {
+        const ids = async (who: string) =>
+          (await as(who, "GET", fleetPath("/vehicles"))).data.results
+            .map((item: any) => item.vehicle.vehicle_name).toSorted();
+        expect(await ids("boss")).toEqual(["Van 1", "Van 2", "Van 3"]);
+        expect(await ids("huda")).toEqual(["Van 1", "Van 2"]);
+        expect(await ids("viewer.1")).toEqual(["Van 1", "Van 2", "Van 3"]);
+        expect(await ids("driver.omar")).toEqual(["Van 1"]);
+
+        const status = async (
+          who: string,
+          method: string,
+          path: string,
+          body?: unknown,
+        ) => {
+          const Answer = await as(who, method, path, body);
+          return Answer.code ?? Answer.status;
+        };
+        expect(await status("driver.omar", "GET", `${carPath(0)}/odometer`))
+          .toBe(200);
+        expect(await status("driver.omar", "GET", `${carPath(1)}/odometer`))
+          .toBe("VEHICLE_NOT_FOUND");
+        expect(
+          await status(
+            "driver.omar",
+            "GET",
+            `${carPath(0)}/assistant/conversations`,
+          ),
+        )
+          .toBe("FORBIDDEN");
+        expect(await status("driver.omar", "DELETE", carPath(0)))
+          .toBe("FORBIDDEN");
+        expect(
+          await status("viewer.1", "POST", `${carPath(0)}/odometer`, {
+            km: 1,
+            source: "manual",
+            recordedAt: new Date().toISOString(),
+          }),
+        ).toBe("FORBIDDEN");
+        expect(await status("viewer.1", "GET", fleetPath("/overview")))
+          .toBe("FORBIDDEN");
+        // Contact data only for those who manage users.
+        const Card = (await as(
+          "driver.omar",
+          "GET",
+          fleetPath(`/vehicles/${Cars[0]._id}`),
+        )).data;
+        expect(Card.drivers).toEqual([{
+          memberId: People.omar.memberId,
+          displayName: "driver.omar",
+        }]);
+        expect(JSON.stringify(Card)).not.toContain("+218");
+        const Search = await as(
+          "driver.omar",
+          "GET",
+          "/vehicles/search/?search=Van",
+        );
+        expect(Search.data.results.map((item: any) => item.vehicle_name))
+          .toEqual(["Van 1"]);
+      });
+
+      await t.step(
+        "assignments open and close by the server clock",
+        async () => {
+          const path = fleetPath("/assignments");
+          const In = (ms: number) => new Date(Date.now() + ms).toISOString();
+          const assign = (body: Record<string, unknown>) =>
+            as("boss", "POST", path, {
+              vehicleId: Cars[1]._id,
+              memberId: People.omar.memberId,
+              ...body,
+            });
+          const reach = async () =>
+            (await as("driver.omar", "GET", `${carPath(1)}/odometer`)).status;
+
+          expect((await assign({ startsAt: In(0), endsAt: In(-1000) })).code)
+            .toBe("INVALID_REQUEST");
+          expect(
+            (await assign({ startsAt: In(0), endsAt: In(4 * 365 * 86400_000) }))
+              .code,
+          ).toBe("INVALID_REQUEST");
+          expect(
+            (await assign({ memberId: People.huda.memberId, startsAt: In(0) }))
+              .code,
+          ).toBe("MEMBER_NOT_DRIVER");
+
+          const Opens = Date.now() + 1500;
+          const Planned = await assign({
+            startsAt: new Date(Opens).toISOString(),
+            endsAt: new Date(Opens + 1500).toISOString(),
+          });
+          expect(Planned.status).toBe(201);
+          expect(await reach()).toBe(404);
+          // Ten overlapping requests at once: none gets through.
+          const Overlaps = await Promise.all(
+            Array.from({ length: 10 }, () =>
+              call("POST", path, {
+                vehicleId: Cars[1]._id,
+                memberId: People.omar.memberId,
+                startsAt: In(0),
+              }, Tokens.boss)),
+          );
+          expect(Overlaps.map((item) => item.code))
+            .toEqual(Array(10).fill("ASSIGNMENT_OVERLAP"));
+
+          await new Promise((done) =>
+            setTimeout(done, Opens - Date.now() + 50)
+          );
+          expect(await reach()).toBe(200);
+          await new Promise((done) =>
+            setTimeout(done, Opens + 1500 - Date.now() + 50)
+          );
+          expect(await reach()).toBe(404);
+
+          const Ended = await as(
+            "boss",
+            "GET",
+            `${path}?status=ended&vehicleId=${Cars[1]._id}`,
+          );
+          expect(Ended.data.results[0]).toMatchObject({
+            id: Planned.data.id,
+            vehicleName: "Van 2",
+            memberName: "driver.omar",
+            endedAt: Planned.data.endsAt,
+          });
+
+          // Parallel creation of one open-ended assignment: exactly one.
+          await resetLimits();
+          (Store as any).map.clear();
+          const Many = await Promise.all(
+            Array.from({ length: 8 }, () =>
+              call("POST", path, {
+                vehicleId: Cars[1]._id,
+                memberId: People.omar.memberId,
+                startsAt: In(0),
+              }, Tokens.boss)),
+          );
+          expect(Many.filter((item) => item.status === 201).length).toBe(1);
+          expect(await reach()).toBe(200);
+          const Open = Many.find((item) => item.status === 201)!.data;
+          const end = () => as("boss", "POST", `${path}/${Open.id}/end`);
+          const First = await end();
+          expect(First.status).toBe(200);
+          expect((await end()).data.endedAt).toBe(First.data.endedAt);
+          expect(await reach()).toBe(404);
+        },
+      );
+
+      const trip = (id: string, startedAt: string, extra = {}) => ({
+        schema: "trip_summary_v1",
+        trip_id: id,
+        vehicle_id: `vehicle:${Cars[0]._id}`,
+        started_at: startedAt,
+        end_reason: "userStopped",
+        duration_s: 600,
+        completeness: "complete",
+        completeness_reasons: [],
+        distance: { km: 12.5 },
+        fuel: { used_l: 1.1 },
+        ...extra,
+      });
+
+      await t.step("trips: driver link, privacy and fuel (§10.9)", async () => {
+        const path = `${carPath(0)}/trips`;
+        const Now = new Date().toISOString();
+        expect(
+          (await as("driver.omar", "POST", path, trip("t-omar", Now))).status,
+        )
+          .toBe(201);
+        // Before the assignment began: stored, but no driver is named.
+        expect(
+          (await as(
+            "driver.omar",
+            "POST",
+            path,
+            trip("t-before", "2026-12-01T08:00:00.000Z"),
+          ))
+            .status,
+        ).toBe(201);
+        expect((await as("boss", "POST", path, trip("t-boss", Now))).status)
+          .toBe(201);
+        // A private trip of the owner from before the car joined the fleet.
+        expect(
+          (await as(
+            "boss",
+            "POST",
+            path,
+            trip("t-private", "2026-11-01T08:00:00.000Z"),
+          ))
+            .status,
+        ).toBe(201);
+
+        const link = async (id: string) =>
+          (await TripModel.findOne({ tripId: id }) as any).driverMemberId
+            ?.toString() ?? null;
+        expect(await link("t-omar")).toBe(People.omar.memberId);
+        expect(await link("t-before")).toBe(null);
+        expect(await link("t-boss")).toBe(null);
+
+        const list = async (who: string) =>
+          (await as(who, "GET", path)).data.results;
+        const ids = (rows: any[]) => rows.map((row) => row.trip_id).toSorted();
+        expect(ids(await list("driver.omar"))).toEqual(["t-before", "t-omar"]);
+        expect(ids(await list("huda"))).toEqual(["t-boss", "t-omar"]);
+        expect(ids(await list("boss")))
+          .toEqual(["t-before", "t-boss", "t-omar", "t-private"]);
+        expect((await list("driver.omar"))[0].fuel).toBeUndefined();
+        expect((await list("boss"))[0].fuel).toEqual({ used_l: 1.1 });
+
+        // Editing and deleting: own trips only.
+        expect(
+          (await as(
+            "driver.omar",
+            "POST",
+            path,
+            trip("t-boss", Now, { distance: { km: 1 } }),
+          )).code,
+        )
+          .toBe("FORBIDDEN");
+        expect((await as("driver.omar", "DELETE", `${path}/t-boss`)).code)
+          .toBe("FORBIDDEN");
+      });
+
+      await t.step("a driver's empty plan erases nothing (§4.2)", async () => {
+        const path = `${carPath(0)}/maintenance-plan`;
+        const plan = (items: unknown[], km: number) => ({
+          schema: "maintenance_plan.v1",
+          vehicleId: `vehicle:${Cars[0]._id}`,
+          generatedAt: new Date().toISOString(),
+          items,
+          odometerHistory: [{
+            km,
+            source: "manual",
+            recordedAt: "2026-12-10T08:00:00.000Z",
+          }],
+        });
+        const Item = {
+          id: "oil",
+          category: "engineOil",
+          intervalKm: 10000,
+          lastServiceKm: 100000,
+          enabled: true,
+        };
+        expect((await as("boss", "PUT", path, plan([Item], 109800))).status)
+          .toBe(200);
+        const Driver = await as("driver.omar", "PUT", path, plan([], 109900));
+        expect(Driver.status).toBe(200);
+        expect(Driver.data.items.length).toBe(1);
+        expect(Driver.data.odometerHistory.length).toBe(2);
+        // Nor does the owner's own new phone.
+        expect(
+          (await as("boss", "PUT", path, plan([], 109950))).data.items.length,
+        )
+          .toBe(1);
+      });
+
+      await t.step("card state, numbers and the same filter", async () => {
+        await as("boss", "POST", `${carPath(0)}/odometer`, {
+          km: 109800,
+          source: "manual",
+          recordedAt: new Date(Date.now() - 60_000).toISOString(),
+        }, { "Idempotency-Key": "fleet-odo-1" });
+        const Card =
+          (await as("huda", "GET", fleetPath(`/vehicles/${Cars[0]._id}`))).data;
+        expect(Card).toMatchObject({
+          overdueMaintenance: 0,
+          dueMaintenance: 1,
+          nextMaintenance: { title: "زيت المحرك", dueKm: 110000 },
+          activeFaults: null,
+        });
+        const states = async (state: string) =>
+          (await as("boss", "GET", fleetPath(`/vehicles?state=${state}`))).data
+            .results.map((item: any) => item.vehicle.vehicle_name);
+        expect(await states("maintenance")).toEqual(["Van 1"]);
+        expect(await states("unavailable")).toEqual(["Van 2", "Van 3"]);
+        expect(await states("healthy")).toEqual([]);
+
+        const scan = (codes: string[], id: string) =>
+          as("driver.omar", "POST", `${carPath(0)}/scans`, {
+            id,
+            vehicleId: `vehicle:${Cars[0]._id}`,
+            mode: "dtcScan",
+            startedAt: new Date(Date.now() - 30_000).toISOString(),
+            completedAt: new Date(Date.now() - 20_000).toISOString(),
+            status: "completed",
+            readOnly: true,
+            protocol: "ISO 15765-4",
+            adapterName: "",
+            dtcCodes: codes,
+            milOn: codes.length > 0,
+            dtcCount: codes.length,
+            readinessIncomplete: [],
+            unavailable: [],
+            dataCoverage: 0.8,
+            notes: "",
+          });
+        const Saved = await scan(["P0217", "P0171"], "scan-1");
+        expect(Saved.status).toBe(201);
+        // He reads his own scan back without `diagnostics.history`.
+        const readScan = async (who: string, id: string) =>
+          (await as(who, "GET", `${carPath(0)}/scans/${id}`)).status;
+        expect(await readScan("driver.omar", "scan-1")).toBe(200);
+        expect(await readScan("driver.omar", "scan-x")).toBe(404);
+        expect((await as("driver.omar", "GET", `${carPath(0)}/scans`)).code)
+          .toBe("FORBIDDEN");
+
+        expect(
+          (await as("viewer.1", "GET", fleetPath(`/vehicles/${Cars[0]._id}`)))
+            .data,
+        )
+          .toMatchObject({ activeFaults: 2, criticalFaults: 1 });
+        // The worst comes first.
+        expect(await states("critical")).toEqual(["Van 1"]);
+
+        const Overview = (await as("boss", "GET", fleetPath("/overview"))).data;
+        expect(Overview).toMatchObject({
+          totalVehicles: 3,
+          connectedVehicles: 0,
+          unavailableVehicles: 2,
+          criticalVehicles: 1,
+          maintenanceDueVehicles: 1,
+          maintenanceOverdueVehicles: 0,
+          totalDrivers: 2,
+          averageHealthScore: null,
+          scoredVehicles: 0,
+          totalTrips: 2,
+          totalDistanceKm: 25,
+          totalFuelLiters: 2.2,
+        });
+        // A limited manager without fuel.view counts only her cars.
+        expect((await as("huda", "GET", fleetPath("/overview"))).data)
+          .toMatchObject({ totalVehicles: 2, totalFuelLiters: null });
+      });
+
+      await t.step(
+        "report: known numbers, null otherwise (§13.2)",
+        async () => {
+          const From = new Date(Date.now() - 86400_000).toISOString();
+          const To = new Date(Date.now() + 86400_000).toISOString();
+          const report = (from: string, to: string) =>
+            as(
+              "boss",
+              "GET",
+              fleetPath(`/reports/summary?from=${from}&to=${to}`),
+            );
+          const Report = (await report(From, To)).data;
+          expect(Report.currency).toBe(null);
+          expect(Report.vehicles.length).toBe(3);
+          expect(Report.vehicles[0]).toMatchObject({
+            name: "Van 1",
+            trips: 2,
+            distanceKm: 25,
+            fuelLiters: 2.2,
+            activeFaults: 2,
+            repeatedFaults: [],
+            maintenanceDue: 1,
+            maintenanceCost: null,
+          });
+          expect(Report.vehicles[1]).toMatchObject({
+            trips: 0,
+            distanceKm: null,
+            activeFaults: null,
+            maintenanceDue: null,
+          });
+          // Trips of an unknown driver appear for no driver.
+          expect(Report.drivers).toEqual([
+            { displayName: "driver.omar", trips: 1, distanceKm: 12.5 },
+          ]);
+          expect((await report(To, From)).code).toBe("INVALID_REQUEST");
+          expect((await report("2020-01-01T00:00:00Z", To)).code)
+            .toBe("INVALID_REQUEST");
+          expect(
+            (await report("2025-12-20T00:00:00Z", "2026-01-01T00:00:00Z"))
+              .data.vehicles,
+          ).toEqual([]);
+        },
+      );
+
+      await t.step("alerts are read per person (§4.2)", async () => {
+        const Alert = {
+          id: "n-1",
+          vehicleId: `vehicle:${Cars[0]._id}`,
+          type: "criticalFault",
+          severity: "critical",
+          title: "عطل حرج",
+          body: "P0217",
+          createdAt: new Date().toISOString(),
+          read: false,
+          dedupeKey: "fault:critical:P0217",
+          origin: "local",
+          link: { kind: "fault", ref: "P0217" },
+        };
+        const Created = await as(
+          "driver.omar",
+          "POST",
+          `${carPath(0)}/notifications`,
+          Alert,
+          { "Idempotency-Key": "notification:n-1" },
+        );
+        expect(Created.status).toBe(201);
+        const Read = await as(
+          "driver.omar",
+          "PATCH",
+          `${carPath(0)}/notifications/n-1`,
+          { read: true },
+        );
+        expect([Read.status, Read.data.read]).toEqual([200, true]);
+
+        const seen = async (who: string) =>
+          (await as(who, "GET", `${carPath(0)}/notifications`)).data[0].read;
+        expect(await seen("driver.omar")).toBe(true);
+        expect(await seen("boss")).toBe(false);
+        const Fleet_ = (await as("boss", "GET", fleetPath("/alerts?limit=100")))
+          .data;
+        expect(Fleet_.totalCount).toBe(1);
+        expect(Fleet_.results[0]).toMatchObject({
+          id: "n-1",
+          vehicleId: Cars[0]._id,
+          vehicleName: "Van 1",
+          read: false,
+        });
+      });
+
+      await t.step("late uploads of an ended assignment (§10.10)", async () => {
+        const During = new Date().toISOString();
+        const Omar = {
+          role: "driver",
+          permissions: DriverDefaults,
+          allVehicles: false,
+        };
+        const path = fleetPath(`/members/${People.omar.memberId}`);
+        expect(
+          (await as("boss", "PATCH", path, { ...Omar, vehicleIds: [] })).data
+            .vehicleIds,
+        )
+          .toEqual([]);
+
+        // Any read: gone.
+        expect((await as("driver.omar", "GET", `${carPath(0)}/odometer`)).code)
+          .toBe("VEHICLE_NOT_FOUND");
+        // A trip from before the end still arrives, write-only.
+        const trips = `${carPath(0)}/trips`;
+        const Late = await as(
+          "driver.omar",
+          "POST",
+          trips,
+          trip("t-late", During),
+        );
+        expect([Late.status, Late.data]).toEqual([201, { tripId: "t-late" }]);
+        const After = new Date(Date.now() + 1000).toISOString();
+        expect(
+          (await as("driver.omar", "POST", trips, trip("t-after", After))).code,
+        )
+          .toBe("VEHICLE_NOT_FOUND");
+        expect((await as("driver.omar", "GET", trips)).status).toBe(404);
+
+        await AssignmentModel.collection.updateMany({}, [{
+          $set: {
+            startsAt: { $subtract: ["$startsAt", 8 * 86400_000] },
+            endedAt: {
+              $cond: [
+                { $ifNull: ["$endedAt", false] },
+                { $subtract: ["$endedAt", 8 * 86400_000] },
+                null,
+              ],
+            },
+            endsAt: {
+              $cond: [
+                { $ifNull: ["$endsAt", false] },
+                { $subtract: ["$endsAt", 8 * 86400_000] },
+                null,
+              ],
+            },
+          },
+        }] as any);
+        const Old = new Date(Date.now() - 8 * 86400_000 - 60_000).toISOString();
+        expect(
+          (await as("driver.omar", "POST", trips, trip("t-old", Old))).code,
+        )
+          .toBe("VEHICLE_NOT_FOUND");
+      });
+
+      await t.step("suspend, activate and reset access", async () => {
+        const path = (action: string) =>
+          fleetPath(`/members/${People.sami.memberId}/${action}`);
+        const me = async () => (await as("driver.sami", "GET", "/auth/me"));
+        expect((await as("boss", "POST", path("suspend"))).data.status)
+          .toBe("suspended");
+        expect((await me()).code).toBe("ACCOUNT_SUSPENDED");
+        expect((await as("boss", "POST", path("suspend"))).status).toBe(200);
+        expect((await as("boss", "POST", path("activate"))).data.status)
+          .toBe("active");
+        // Old sessions stay revoked.
+        expect((await me()).code).toBe("SESSION_REVOKED");
+
+        const Next = "n3wq-7tzd-xk4m";
+        expect(
+          (await as("boss", "POST", path("reset-access"), {
+            temporaryPassword: Next,
+          })).status,
+        )
+          .toBe(200);
+        await resetLimits();
+        expect(
+          (await call("POST", "/auth/login", {
+            username: "driver.sami",
+            password: Password,
+          })).code,
+        )
+          .toBe("INVALID_CREDENTIALS");
+        expect((await signIn("driver.sami", Next)).account.mustChangePassword)
+          .toBe(true);
+        // A temporary password expires after 72 hours.
+        await AccountModel.collection.updateOne({ username: "driver.sami" }, {
+          $set: { temporaryPasswordExpiresAt: new Date(Date.now() - 1000) },
+        });
+        expect(
+          (await call("POST", "/auth/login", {
+            username: "driver.sami",
+            password: Next,
+          })).code,
+        )
+          .toBe("INVALID_CREDENTIALS");
+        expect(
+          (await as(
+            "huda",
+            "POST",
+            fleetPath(`/members/${People.huda.memberId}/suspend`),
+          )).code,
+        )
+          .toBe("FORBIDDEN");
+      });
+
+      await t.step("another fleet sees nothing, on every route", async () => {
+        const Rival =
+          (await as("rival", "GET", "/auth/me")).data.memberships[0];
+        const Assignment =
+          (await as("boss", "GET", fleetPath("/assignments?status=ended")))
+            .data.results[0];
+        const Ids: Record<string, string> = {
+          vehicleId: Cars[0]._id,
+          memberId: People.omar.memberId,
+          assignmentId: Assignment.id,
+        };
+        const Routes = (await allRoutes()).filter((route) =>
+          RouteRules[route.name]?.kind === "fleet"
+        );
+        expect(Routes.length).toBe(20);
+
+        for (const Route of Routes) {
+          const Body = ["GET", "DELETE"].includes(Route.method)
+            ? undefined
+            : {};
+          const fill = (fleetId: string) =>
+            Route.path.replace(":fleetId", fleetId).replace(
+              /:([a-zA-Z]+)/g,
+              (_, name) => Ids[name],
+            );
+          // Our fleet's id, and our ids inside the rival's own fleet.
+          const Foreign = await as("rival", Route.method, fill(Fleet.id), Body);
+          expect([Route.name, Foreign.status, Foreign.code])
+            .toEqual([Route.name, 404, "FLEET_NOT_FOUND"]);
+          const Anonymous = await call(Route.method, fill(Fleet.id), Body);
+          expect([Route.name, Anonymous.status]).toEqual([Route.name, 401]);
+
+          if (/:(vehicleId|memberId|assignmentId)/.test(Route.path)) {
+            const Inside = await as(
+              "rival",
+              Route.method,
+              fill(Rival.fleetId),
+              Body,
+            );
+            expect([Route.name, Inside.status]).toEqual([Route.name, 404]);
+          }
+        }
+
+        // The same for ids inside bodies.
+        const inBody = async (path: string, body: unknown) =>
+          (await as("rival", "POST", `/fleets/${Rival.fleetId}${path}`, body))
+            .code;
+        expect(
+          await inBody(
+            "/members",
+            member("z.one", "driver", { vehicleIds: [Cars[0]._id] }),
+          ),
+        )
+          .toBe("VEHICLE_NOT_FOUND");
+        expect(
+          await inBody("/assignments", {
+            vehicleId: Cars[0]._id,
+            memberId: People.omar.memberId,
+            startsAt: new Date().toISOString(),
+          }),
+        ).toBe("VEHICLE_NOT_FOUND");
+        // And for every vehicle route of a fleet car.
+        for (const Who of ["rival", "a"]) {
+          for (
+            const Path of ["/odometer", "/trips", "/notifications", "/scans"]
+          ) {
+            expect((await as(Who, "GET", `${carPath(0)}${Path}`)).code)
+              .toBe("VEHICLE_NOT_FOUND");
+          }
+        }
+      });
+
+      await t.step("removing a car deletes no record", async () => {
+        const Before = await TripModel.countDocuments({});
+        const path = fleetPath(`/vehicles/${Cars[0]._id}`);
+        expect((await as("boss", "DELETE", path)).status).toBe(200);
+        expect((await as("boss", "DELETE", path)).status).toBe(200);
+        expect(
+          (await as("boss", "DELETE", fleetPath(`/vehicles/${CarA._id}`))).code,
+        )
+          .toBe("VEHICLE_NOT_FOUND");
+        expect(await TripModel.countDocuments({})).toBe(Before);
+        expect((await as("huda", "GET", `${carPath(0)}/odometer`)).status)
+          .toBe(404);
+        expect((await as("boss", "GET", `${carPath(0)}/odometer`)).status)
+          .toBe(200);
+        expect(
+          await FleetVehicleModel.countDocuments({ active: true } as any),
+        ).toBe(2);
+        const Huda: any = await MembershipModel.collection.findOne({
+          role: "manager",
+        });
+        expect(Huda.vehicleIds.map(String)).toEqual([Cars[1]._id]);
+      });
+
+      await t.step("audit: one entry per action, refusals too", async () => {
+        const Rows = (await as("boss", "GET", fleetPath("/audit?limit=100")))
+          .data.results;
+        const count = (action: string, result = "success") =>
+          Rows.filter((row: any) =>
+            row.action === action && row.result === result
+          ).length;
+        expect(count("fleet.create")).toBe(1);
+        expect(count("fleet.update")).toBe(1);
+        expect(count("vehicle.add")).toBe(3);
+        expect(count("vehicle.remove")).toBe(1);
+        expect(count("member.create")).toBe(4);
+        expect(count("member.suspend")).toBe(1);
+        expect(count("member.activate")).toBe(1);
+        expect(count("member.reset_access")).toBe(1);
+        expect(count("member.create", "denied")).toBeGreaterThan(2);
+        expect(count("member.permission_change", "denied")).toBeGreaterThan(1);
+        expect(Object.keys(Rows[0]).sort()).toEqual([
+          "action",
+          "actorName",
+          "at",
+          "id",
+          "result",
+          "targetName",
+        ]);
+        expect((await as("driver.omar", "GET", fleetPath("/audit"))).code)
+          .toBe("FORBIDDEN");
+
+        const Stored = JSON.stringify(
+          await FleetAuditModel.collection.find({}).toArray(),
+        );
+        for (const Secret of [Temporary, Password, "JTDBR32E72000000"]) {
+          expect(Stored).not.toContain(Secret);
+        }
+      });
+
+      await t.step("roles match the document's matrix", () => {
+        const Managed = effectivePermissions("viewer", [...Permissions]);
+        expect(Managed).not.toContain("odometer.update");
+        expect(RoleCeilings.driver.size).toBe(17);
+        expect(RoleCeilings.viewer.size).toBe(11);
+        expect(RoleCeilings.manager.size).toBe(23);
+      });
 
       await t.step("email: Brevo first, Resend when it fails", async () => {
         await resetLimits();

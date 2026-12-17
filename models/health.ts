@@ -343,6 +343,11 @@ export const InputDiagnosticScanSchema = e.object({
 export const DiagnosticScanSchema = e.object({
   _id: IdField,
 
+  // Who uploaded it (AUTHENTICATION_AND_FLEET_MANAGEMENT §4.2).
+  recordedByAccountId: e.optional(
+    e.instanceOf(ObjectId, { instantiate: true }),
+  ),
+
   vehicleKey: e.string().min(1).max(300),
 
   scanId: e.string().min(1).max(120),

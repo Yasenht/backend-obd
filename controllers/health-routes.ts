@@ -23,6 +23,12 @@ import {
 import { type RouterContext, Status } from "oak";
 
 import { grantOf, guard } from "@Helpers/access-guard.ts";
+import {
+  isFull,
+  isOwnRecord,
+  refuseForeignRecord,
+  seesTrip,
+} from "@Helpers/member-rules.ts";
 import { decodePathValue, fail } from "@Helpers/health.ts";
 import { queryParams, readIntParam, reject } from "@Helpers/health-api.ts";
 import {
@@ -68,7 +74,7 @@ const tripIdOf = (ctx: any) => {
 /** The stored trip, if it arrived already; parts may come first (§7). */
 const findTrip = (access: { vehicleKey: string }, tripId: string) =>
   TripModel.findOne({ vehicleKey: access.vehicleKey, tripId })
-    .project({ deletedAt: 1 });
+    .project({ deletedAt: 1, startedAt: 1, recordedByAccountId: 1 });
 
 /** Runs `handler`, answering 503 when the encryption key is missing. */
 const withRouteKey = (handler: (ctx: any) => Promise<any>) => ({
@@ -106,6 +112,11 @@ export default class HealthRoutesController extends BaseController {
 
       const Valid = validateRoutePart(await readRouteBody(ctx));
       const Trip = await findTrip(Access, TripId);
+
+      // A member writes only the route of a trip they recorded.
+      if (Trip && !isFull(ctx) && !isOwnRecord(ctx, Trip)) {
+        refuseForeignRecord(ctx);
+      }
 
       if (Trip?.deletedAt) {
         return fail(
@@ -207,7 +218,9 @@ export default class HealthRoutesController extends BaseController {
       });
 
       const Trip = await findTrip(Access, TripId);
-      if (Trip?.deletedAt) {
+      // A route is shown only with a trip the caller may see (§10.5).
+      const Hidden = Trip ? !seesTrip(ctx, Trip) : !isFull(ctx);
+      if (Trip?.deletedAt || Hidden) {
         return Response.data({ tripId: TripId, parts: [], hasMore: false });
       }
 
@@ -244,6 +257,10 @@ export default class HealthRoutesController extends BaseController {
       handler: async (ctx: IRequestContext<RouterContext<string>>) => {
         const Access = accessTo(ctx);
         const TripId = tripIdOf(ctx);
+        if (!isFull(ctx)) {
+          const Trip = await findTrip(Access, TripId);
+          if (!Trip || !isOwnRecord(ctx, Trip)) refuseForeignRecord(ctx);
+        }
 
         const Result = await TripRoutePartModel.deleteMany({
           vehicleKey: Access.vehicleKey,
