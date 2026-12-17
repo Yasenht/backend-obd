@@ -37,6 +37,12 @@ import {
   VinSchema,
 } from "@Models/health.ts";
 import {
+  callerOf,
+  grantOf,
+  guard,
+  requireBodyVehicle,
+} from "@Helpers/access-guard.ts";
+import {
   accountFilter,
   containsModifyingCommand,
   decodePathValue,
@@ -53,7 +59,7 @@ import {
   scopeVehicleAccount,
   touchProfileScanTimes,
 } from "@Helpers/health.ts";
-import { requireAuth } from "@Helpers/auth.ts";
+import { recordEvent } from "@Helpers/auth.ts";
 import {
   DtcClearEventModel,
   ExtendedVehicleModels,
@@ -185,7 +191,7 @@ const moveRecords = async (
 
 @Controller("/health/", {
   name: "health",
-  middlewares: [scopeVehicleAccount()],
+  middlewares: [guard(), scopeVehicleAccount()],
 })
 export default class HealthController extends BaseController {
   /* ---------------------------------------------------------------------- */
@@ -194,7 +200,7 @@ export default class HealthController extends BaseController {
 
   // Lists across vehicles need a signed-in account: without one this returned
   // every profile (AUTHENTICATION_AND_FLEET_MANAGEMENT §24 phase 0).
-  @Get("/vehicles/profiles", { middlewares: [requireAuth()] })
+  @Get("/vehicles/profiles")
   public listProfiles(_route: IRoute) {
     return {
       handler: async (
@@ -351,6 +357,9 @@ export default class HealthController extends BaseController {
           await ctx.router.request.body.json(),
           { name: "health.migrate.body" },
         );
+
+        // The path vehicle was checked by the guard; this one is in the body.
+        await requireBodyVehicle(ctx, Body.fromVehicleId, "owner");
 
         const FromKey = await normalizeVehicleKey(Body.fromVehicleId);
         const ToKey = await normalizeVehicleKey(ctx.router.params.vehicleId);
@@ -520,6 +529,12 @@ export default class HealthController extends BaseController {
           // they go with the vehicle (TRIP_ROUTE_AND_TELEMETRY §6.5).
           TripRoutePartModel.deleteMany({ vehicleKey: Key }),
         ]);
+
+        await recordEvent(ctx, "vehicle.health_deleted", {
+          accountId: callerOf(ctx)?.account._id,
+          targetType: "vehicle",
+          targetId: Key,
+        });
 
         await HealthTombstoneModel.create({
           entity: "vehicle",
@@ -1271,6 +1286,12 @@ export default class HealthController extends BaseController {
         }
 
         await rebuildDtcLifecycle(Profile.key);
+
+        await recordEvent(ctx, "dtc.cleared", {
+          accountId: callerOf(ctx)?.account._id,
+          targetType: "vehicle",
+          targetId: grantOf(ctx)?.key,
+        });
 
         return Response
           .statusCode(Created ? Status.Created : Status.OK)

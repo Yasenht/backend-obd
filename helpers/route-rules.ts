@@ -1,0 +1,235 @@
+/**
+ * The access rule of every route
+ * (AUTHENTICATION_AND_FLEET_MANAGEMENT §4.2, §10.7), keyed by
+ * `<controller>.<method>`. A route without a rule stops the server from
+ * starting (`assertRoutesGuarded`) and is refused at run time.
+ *
+ * Routes marked "F7" are missing from the document's table; they take the
+ * permission of the closest listed route (owner decision F7).
+ */
+import type { Need } from "@Helpers/access.ts";
+
+export type RouteRule =
+  /** No check: the status pages and signed file URLs. */
+  | { kind: "public" }
+  /** The route has its own checks (the account routes themselves). */
+  | { kind: "own" }
+  /** A token is used when sent; required once ENFORCE_AUTH is on. */
+  | { kind: "optional" }
+  /** A token is required. */
+  | { kind: "account" }
+  /** One vehicle, named in the path. */
+  | {
+    kind: "vehicle";
+    need: Need;
+    param: "vehicleId" | "id";
+    /** Never anonymous, whatever ENFORCE_AUTH says (trip routes). */
+    signedIn?: boolean;
+    /** Records belong to the caller, not to the vehicle's owner. */
+    personal?: boolean;
+  }
+  /** A record addressed by its own id; the vehicle is read from it. */
+  | {
+    kind: "record";
+    record: "report" | "rawUpload" | "prediction";
+    need: Need;
+  };
+
+const vehicle = (
+  need: Need,
+  options: { signedIn?: boolean; personal?: boolean } = {},
+): RouteRule => ({ kind: "vehicle", param: "vehicleId", need, ...options });
+
+const byId = (need: Need): RouteRule => ({
+  kind: "vehicle",
+  param: "id",
+  need,
+});
+
+const Public: RouteRule = { kind: "public" };
+const Own: RouteRule = { kind: "own" };
+const Optional: RouteRule = { kind: "optional" };
+const Account: RouteRule = { kind: "account" };
+const Assistant = vehicle("assistant.use", { personal: true });
+
+export const RouteRules: Record<string, RouteRule> = {
+  // Account routes check their own tokens.
+  "auth.usernameAvailability": Own,
+  "auth.register": Own,
+  "auth.verifyEmail": Own,
+  "auth.changeEmail": Own,
+  "auth.resendCode": Own,
+  "auth.login": Own,
+  "auth.refresh": Own,
+  "auth.me": Own,
+  "auth.updateMe": Own,
+  "auth.logout": Own,
+  "auth.logoutAll": Own,
+  "auth.sessions": Own,
+  "auth.endSession": Own,
+  "auth.forgotPassword": Own,
+  "auth.verifyRecoveryCode": Own,
+  "auth.resetPassword": Own,
+  "auth.changePassword": Own,
+
+  // Vehicles
+  "vehicles.create": Optional,
+  "vehicles.search": Optional,
+  "vehicles.list": Optional,
+  "vehicles.get": byId("vehicle.view"),
+  "vehicles.updateSpecs": byId("vehicle.edit"),
+  "vehicles.createTelemetry": byId("live.view"),
+  "vehicles.listTelemetry": byId("live.view"),
+
+  // AI. `analyzeDtc.create` checks the vehicle named in its body.
+  "sendcoomend.create": Optional, // F7
+  "analyzeDtc.create": Optional,
+  "analyzeDtc.check": Public,
+
+  // Profiles, scans, fault codes
+  "health.listProfiles": Account,
+  "health.getProfile": vehicle("vehicle.view"),
+  "health.putProfile": vehicle("vehicle.edit"),
+  "health.migrateVehicle": vehicle("owner"),
+  "health.deleteVehicle": vehicle("owner"),
+  "health.listScans": vehicle("diagnostics.history"),
+  "health.getScan": vehicle({
+    any: ["diagnostics.history", "diagnostics.run"],
+  }),
+  "health.getFreezeFrame": vehicle({
+    any: ["diagnostics.history", "diagnostics.run"],
+  }), // F7
+  "health.createScan": vehicle("diagnostics.run"),
+  "health.putScan": vehicle("diagnostics.run"), // F7
+  "health.updateScanAnalysis": vehicle({
+    any: ["diagnostics.run", "diagnostics.history"],
+  }),
+  "health.listDtcs": vehicle("dtc.read"),
+  "health.dtcHistory": vehicle("dtc.read"), // F7
+  "health.observeDtcs": vehicle("dtc.read"),
+  "health.recordClearEvent": vehicle("dtc.clear"),
+
+  // Sensors
+  "healthSensors.listReadings": vehicle("health.history"),
+  "healthSensors.createReadings": vehicle("diagnostics.run"),
+  "healthSensors.sensorSummary": vehicle("health.history"), // F7
+  "healthSensors.timeline": vehicle("diagnostics.history"), // F7
+
+  // Maintenance
+  "healthMaintenance.listMaintenance": vehicle("maintenance.view"),
+  "healthMaintenance.putMaintenance": vehicle("maintenance.create"),
+  "healthMaintenance.deleteMaintenance": vehicle("maintenance.create"),
+  "healthMaintenance.verifyMaintenance": vehicle("maintenance.create"), // F7
+  "healthMaintenance.createAssessment": vehicle("diagnostics.run"), // F7
+  "healthMaintenance.latestAssessment": vehicle("health.history"), // F7
+
+  // Reports, raw files, predictions
+  "healthReports.createReport": vehicle("reports.generate"), // F7
+  "healthReports.getReport": {
+    kind: "record",
+    record: "report",
+    need: "reports.generate",
+  }, // F7
+  "healthReports.downloadReport": {
+    kind: "record",
+    record: "report",
+    need: "reports.generate",
+  }, // F7
+  "healthReports.createRawUpload": vehicle("diagnostics.run"), // F7
+  "healthReports.uploadRawContent": {
+    kind: "record",
+    record: "rawUpload",
+    need: "diagnostics.run",
+  }, // F7
+  "healthReports.completeRawUpload": {
+    kind: "record",
+    record: "rawUpload",
+    need: "diagnostics.run",
+  }, // F7
+  "healthReports.createPrediction": vehicle("diagnostics.run"), // F7
+  "healthReports.predictionFeedback": {
+    kind: "record",
+    record: "prediction",
+    need: "diagnostics.run",
+  }, // F7
+  "healthReports.models": Optional, // F7
+  "healthReports.sync": Account,
+  "healthReports.healthz": Public,
+  "healthReports.version": Public,
+
+  // Analyses, score, baseline
+  "healthInsights.submitAnalysis": vehicle("assistant.use"),
+  "healthInsights.listAnalyses": vehicle("assistant.use"),
+  "healthInsights.getAnalysis": vehicle("assistant.use"),
+  "healthInsights.evaluateScore": vehicle("diagnostics.run"),
+  "healthInsights.currentScore": vehicle("health.history"),
+  "healthInsights.scoreHistory": vehicle("health.history"),
+  "healthInsights.submitBaselineCollection": vehicle("diagnostics.run"),
+  "healthInsights.getBaseline": vehicle("health.history"),
+
+  // Plan, odometer, trips, recordings
+  "healthSync.getMaintenancePlan": vehicle({
+    any: ["maintenance.view", "odometer.update"],
+  }),
+  "healthSync.putMaintenancePlan": vehicle({
+    any: ["maintenance.create", "odometer.update"],
+  }),
+  "healthSync.getOdometer": vehicle("vehicle.view"),
+  "healthSync.listOdometerHistory": vehicle("vehicle.view"), // F7
+  "healthSync.submitOdometer": vehicle({
+    any: ["odometer.update", "trips.record"],
+  }),
+  "healthSync.listTrips": vehicle({ any: ["trips.record", "health.history"] }),
+  "healthSync.submitTrip": vehicle("trips.record"),
+  "healthSync.deleteTrip": vehicle("trips.record"),
+  "healthSync.submitLiveRecording": vehicle("live.view"),
+  "healthSync.putCapabilities": vehicle("diagnostics.run"),
+  "healthSync.reportData": vehicle("reports.generate"),
+
+  // Trip routes: location data, never without a token (T3)
+  "healthRoutes.putRoutePart": vehicle("trips.record", { signedIn: true }),
+  "healthRoutes.getRoute": vehicle("routes.view", { signedIn: true }),
+  "healthRoutes.deleteRoute": vehicle("trips.record", { signedIn: true }),
+  "healthRoutes.deleteAllRoutes": vehicle("owner", { signedIn: true }),
+
+  // Notifications, thresholds, images, anomalies
+  "healthMonitoring.listNotifications": vehicle("health.history"),
+  "healthMonitoring.createNotification": vehicle({
+    any: ["live.view", "diagnostics.run"],
+  }),
+  "healthMonitoring.updateNotificationStates": vehicle("health.history"),
+  "healthMonitoring.updateNotificationState": vehicle("health.history"),
+  "healthMonitoring.getPreferences": vehicle("vehicle.view", {
+    personal: true,
+  }),
+  "healthMonitoring.putPreferences": vehicle("vehicle.view", {
+    personal: true,
+  }),
+  "healthMonitoring.getThresholds": vehicle("live.view"),
+  "healthMonitoring.putThresholds": vehicle("vehicle.edit"),
+  "healthMonitoring.getImage": vehicle("vehicle.view"),
+  // The URL carries a short-lived signature made after the check above.
+  "healthMonitoring.getImageContent": Public,
+  "healthMonitoring.putImage": vehicle("vehicle.edit"),
+  "healthMonitoring.deleteImage": vehicle("vehicle.edit"),
+  "healthMonitoring.listAnomalies": vehicle("health.history"),
+  "healthMonitoring.putAnomaly": vehicle("live.view"),
+  "healthMonitoring.suggestReference": vehicle("live.view"),
+
+  // Assistant: conversations belong to the caller, not to the vehicle
+  "healthAssistant.createConversation": Assistant,
+  "healthAssistant.listConversations": Assistant,
+  "healthAssistant.getConversation": Assistant,
+  "healthAssistant.renameConversation": Assistant,
+  "healthAssistant.deleteConversation": Assistant,
+  "healthAssistant.listMessages": Assistant,
+  "healthAssistant.sendMessage": Assistant,
+  "healthAssistant.streamMessage": Assistant,
+  "healthAssistant.regenerate": Assistant,
+  "healthAssistant.regenerateStream": Assistant,
+  "healthAssistant.feedback": Assistant,
+  "healthAssistant.sources": Assistant,
+  "healthAssistant.suggestions": Assistant,
+  "healthAssistant.requestStatus": Assistant,
+  "healthAssistant.cancelRequest": Assistant,
+};

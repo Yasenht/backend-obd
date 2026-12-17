@@ -23,6 +23,7 @@ import {
   InputMaintenanceSchema,
   MaintenanceRecordModel,
 } from "@Models/health.ts";
+import { guard } from "@Helpers/access-guard.ts";
 import {
   decodePathValue,
   ensureProfile,
@@ -53,7 +54,7 @@ const AssessmentBodySchema = e.object({
 
 @Controller("/health/", {
   name: "healthMaintenance",
-  middlewares: [scopeVehicleAccount()],
+  middlewares: [guard(), scopeVehicleAccount()],
 })
 export default class HealthMaintenanceController extends BaseController {
   @Get("/vehicles/:vehicleId/maintenance")

@@ -7,7 +7,14 @@
 import "../index.d.ts";
 import { expect } from "expect";
 import { Env, Loader } from "@Core/common/mod.ts";
+import { Server as RouteServer } from "@Core/common/mod.ts";
+import { APIController } from "@Core/controller.ts";
 import { createAppServer } from "@Core/server.ts";
+import { findUnguardedRoutes } from "@Helpers/access-guard.ts";
+import { RouteRules } from "@Helpers/route-rules.ts";
+import { releaseQuarantine } from "@Helpers/vehicle-claims.ts";
+import { VehicleModel } from "@Models/vehicle.ts";
+import { DiagnosticScanModel } from "@Models/health.ts";
 import { hasMongod, startMongo } from "./fixtures/mongo.ts";
 import { emailsSettled, sendEmail, setEmailTransport } from "@Helpers/email.ts";
 import {
@@ -52,6 +59,21 @@ const registration = (
   consent: Consent,
   ...extra,
 });
+
+/** Every route of the API, as the router knows it. */
+const allRoutes = async () => {
+  const Found: Array<{ name: string; method: string; path: string }> = [];
+  await new RouteServer(APIController).prepare((routes: any[]) => {
+    for (const Route of routes) {
+      Found.push({
+        name: `${Route.scope}.${Route.options.name}`,
+        method: Route.options.method.toUpperCase(),
+        path: Route.endpoint.replace(/^\/api/, ""),
+      });
+    }
+  });
+  return Found;
+};
 
 /** Registers, confirms and signs in. */
 const signUp = async (username: string) => {
@@ -738,6 +760,224 @@ Deno.test({
           if (Code) expect(Stored).not.toContain(`"${Code}"`);
         }
       });
+
+      /* ---- §24 phase 2: ownership ------------------------------------ */
+
+      await t.step("every route has a rule and a guard", async () => {
+        expect(await findUnguardedRoutes()).toEqual([]);
+      });
+
+      let CarA: any;
+      const Tokens: Record<string, Record<string, string>> = {};
+
+      await t.step("registering a car sets its owner", async () => {
+        await resetLimits();
+        Tokens.a = bearer((await signUp("owner.a")).accessToken);
+        Tokens.b = bearer((await signUp("owner.b")).accessToken);
+
+        const body = { vin: "2HGCM82633A004353", vehicle_name: "Car A" };
+        const Created = await call("POST", "/vehicles/", body, Tokens.a);
+        expect(Created.status).toBe(201);
+        CarA = Created.data;
+
+        // The same car again is the same car; another account gets its own.
+        const Again = await call("POST", "/vehicles/", body, Tokens.a);
+        expect([Again.status, Again.data._id]).toEqual([200, CarA._id]);
+        const Other = await call("POST", "/vehicles/", body, Tokens.b);
+        expect(Other.status).toBe(201);
+        expect(Other.data._id).not.toBe(CarA._id);
+        expect(JSON.stringify(Other.body)).not.toContain(CarA._id);
+
+        const search = async (headers?: Record<string, string>) =>
+          (await call(
+            "GET",
+            "/vehicles/search/?search=Car",
+            undefined,
+            headers,
+          )).data.results.map((item: any) => item._id);
+        expect(await search(Tokens.a)).toEqual([CarA._id]);
+        expect(await search(Tokens.b)).toEqual([Other.data._id]);
+        expect(await search()).toEqual([]);
+        expect(
+          (await call("GET", "/vehicles/search/?vin=2HGCM82633A004353")).data
+            .results,
+        ).toEqual([]);
+      });
+
+      await t.step("no route opens another account's car", async () => {
+        const Routes = (await allRoutes()).filter((route) =>
+          RouteRules[route.name]?.kind === "vehicle"
+        );
+        expect(Routes.length).toBeGreaterThan(70);
+
+        for (const Route of Routes) {
+          const Rule = RouteRules[Route.name] as any;
+          for (const Id of [CarA._id, CarA.id]) {
+            const Raw = Rule.param === "id"
+              ? Id
+              : encodeURIComponent(`vehicle:${Id}`);
+            const Path = Route.path
+              .replace(`:${Rule.param}`, Raw)
+              .replace(/:[a-zA-Z]+\??/g, "x1");
+
+            for (const Who of ["b", "nobody"]) {
+              const Body = ["GET", "DELETE"].includes(Route.method)
+                ? undefined
+                : { fromVehicleId: "vehicle:x", vehicleId: `vehicle:${Id}` };
+              const Answer = await call(Route.method, Path, Body, Tokens[Who]);
+              const Expected = Who === "nobody" && Rule.signedIn
+                ? [401, "UNAUTHENTICATED"]
+                : [404, "VEHICLE_NOT_FOUND"];
+              if (
+                Answer.status !== Expected[0] || Answer.code !== Expected[1]
+              ) {
+                throw new Error(
+                  `${Route.method} ${Path} as ${Who}: ${Answer.status} ${Answer.code}`,
+                );
+              }
+            }
+          }
+        }
+
+        // Unknown and foreign vehicles are indistinguishable.
+        const read = (id: string) =>
+          call("GET", `/vehicles/${id}/`, undefined, Tokens.b);
+        const strip = (item: any) => ({ ...item.body, requestId: 0 });
+        expect(strip(await read(CarA._id)))
+          .toEqual(strip(await read("000000000000000000000001")));
+      });
+
+      await t.step("vehicle ids in bodies are checked too", async () => {
+        const Mine = (await call("POST", "/vehicles/", {
+          vin: "3HGCM82633A004354",
+          vehicle_name: "Car B2",
+        }, Tokens.b)).data;
+        const Steal = await call(
+          "POST",
+          `/health/vehicles/vehicle%3A${Mine._id}/migrate`,
+          { fromVehicleId: `vehicle:${CarA._id}` },
+          Tokens.b,
+        );
+        expect([Steal.status, Steal.code]).toEqual([404, "VEHICLE_NOT_FOUND"]);
+
+        for (const Who of ["b", "nobody"]) {
+          const Analyse = await call("POST", "/analyze/dtc", {
+            codes: ["P0171"],
+            vehicleId: `vehicle:${CarA.id}`,
+          }, Tokens[Who]);
+          expect([Analyse.status, Analyse.code])
+            .toEqual([404, "VEHICLE_NOT_FOUND"]);
+        }
+      });
+
+      const PathA = () => `/health/vehicles/vehicle%3A${CarA._id}`;
+
+      await t.step("the owner works with the car as before", async () => {
+        const Odometer = await call("POST", `${PathA()}/odometer`, {
+          km: 129204,
+          source: "manual",
+          recordedAt: "2026-12-10T08:00:00.000Z",
+        }, { ...Tokens.a, "Idempotency-Key": "odo-a1" });
+        expect(Odometer.status).toBe(201);
+        expect(
+          (await call("GET", `${PathA()}/odometer`, undefined, Tokens.a)).data
+            .km,
+        ).toBe(129204);
+        expect(
+          (await call("GET", "/health/vehicles/profiles", undefined, Tokens.a))
+            .data.results.length,
+        ).toBeGreaterThan(0);
+
+        // Trip routes refused every real car before: now the owner can.
+        const Part = await call("PUT", `${PathA()}/trips/trip-1/route/0`, {
+          source: "phone_gps",
+          points: [[1765440000000, 24.7, 46.6]],
+        }, Tokens.a);
+        expect(Part.code ?? Part.status).toBe("ROUTES_UNAVAILABLE");
+      });
+
+      await t.step("claiming a car hides its older records", async () => {
+        const Vin = "4HGCM82633A004355";
+        const Old = (await call("POST", "/vehicles/", {
+          vin: Vin,
+          vehicle_name: "Before accounts",
+        })).data;
+        const Path = `/health/vehicles/vehicle%3A${Old._id}`;
+        const reading = (km: number, key: string, headers = {}) =>
+          call("POST", `${Path}/odometer`, {
+            km,
+            source: "manual",
+            recordedAt: "2026-12-01T08:00:00.000Z",
+          }, { "Idempotency-Key": key, ...headers });
+        expect((await reading(50_000, "old-1")).status).toBe(201);
+
+        // Invisible to a signed-in account until it registers the car.
+        expect(
+          (await call("GET", Path + "/odometer", undefined, Tokens.a))
+            .status,
+        ).toBe(404);
+
+        const Claims = await Promise.all(
+          ["a", "b"].map((who) =>
+            call("POST", "/vehicles/", {
+              vin: Vin,
+              vehicle_name: `Claimed by ${who}`,
+            }, Tokens[who])
+          ),
+        );
+        const Winners = Claims.filter((item) => item.data._id === Old._id);
+        expect(Winners.length).toBe(1);
+        const Winner = Claims.indexOf(Winners[0]) === 0 ? "a" : "b";
+        const Loser = Winner === "a" ? "b" : "a";
+
+        const read = (who: string | null) =>
+          call(
+            "GET",
+            `${Path}/odometer/history`,
+            undefined,
+            who ? Tokens[who] : {},
+          );
+        const Hidden = await read(Winner);
+        expect([Hidden.status, Hidden.data.totalCount]).toEqual([200, 0]);
+        expect((await read(Loser)).status).toBe(404);
+        expect((await read(null)).status).toBe(404);
+
+        expect((await reading(51_000, "new-1", Tokens[Winner])).status)
+          .toBe(201);
+        // Nothing was lost: the operator can give the records back.
+        const Vehicle = await VehicleModel.findOne({ id: Old.id });
+        expect((await releaseQuarantine(Vehicle)).released)
+          .toBeGreaterThan(0);
+        expect((await read(Winner)).data.totalCount).toBe(2);
+        expect(await DiagnosticScanModel.countDocuments({})).toBe(0);
+      });
+
+      await t.step(
+        "ENFORCE_AUTH refuses requests without a token",
+        async () => {
+          const Ownerless = (await call("POST", "/vehicles/", {
+            vin: "5HGCM82633A004356",
+            vehicle_name: "Nobody's",
+          })).data;
+          const path = `/vehicles/${Ownerless._id}/`;
+          expect((await call("GET", path)).status).toBe(200);
+
+          const Before = Env.configuration;
+          Env.configuration = { ...Env.getAll(), ENFORCE_AUTH: "1" };
+          try {
+            const Refused = await call("GET", path);
+            expect([Refused.status, Refused.code])
+              .toEqual([401, "UNAUTHENTICATED"]);
+            expect((await call("GET", "/health/healthz")).status).toBe(200);
+            expect(
+              (await call("GET", `/vehicles/${CarA._id}/`, undefined, Tokens.a))
+                .status,
+            ).toBe(200);
+          } finally {
+            Env.configuration = Before;
+          }
+        },
+      );
 
       await t.step("email: Brevo first, Resend when it fails", async () => {
         await resetLimits();

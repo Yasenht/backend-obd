@@ -11,11 +11,13 @@ import { responseValidator } from "@Core/common/validators.ts";
 import { type RouterContext, Status } from "oak";
 
 import { GeminiObdService } from "@Jobs/GeminiObdService.ts";
+import { guard } from "@Helpers/access-guard.ts";
 import { ObdParser } from "@Jobs/ObdParser.ts";
 import { AnalyzeObdModel, InputAnalyzeObdSchema } from "@Models/AnalyzeObd.ts";
 
 @Controller("/sendcoomend/", {
   name: "sendcoomend",
+  middlewares: [guard()],
 })
 export default class SendcoomendController extends BaseController {
   @Post("/")

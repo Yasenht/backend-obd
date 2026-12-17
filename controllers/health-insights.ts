@@ -22,6 +22,7 @@ import {
   HealthScoreModel,
   MultiSessionAnalysisModel,
 } from "@Models/health-extended.ts";
+import { guard } from "@Helpers/access-guard.ts";
 import {
   decodePathValue,
   fail,
@@ -156,7 +157,7 @@ const reconcileWithStoredScans = async (vehicleKey: string, request: any) => {
 
 @Controller("/health/", {
   name: "healthInsights",
-  middlewares: [scopeVehicleAccount()],
+  middlewares: [guard(), scopeVehicleAccount()],
 })
 export default class HealthInsightsController extends BaseController {
   /* ---------------------------------------------------------------------- */

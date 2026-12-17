@@ -51,6 +51,7 @@ import {
   resolveIdempotencyKey,
   runIdempotent,
 } from "@Helpers/health-api.ts";
+import { guard } from "@Helpers/access-guard.ts";
 import { optionalAuth } from "@Helpers/auth.ts";
 import {
   assertConversationQuota,
@@ -395,6 +396,7 @@ const claimRegenerate = async (ctx: Ctx) => {
       ]]);
       await next();
     },
+    guard(),
     optionalAuth({ required: () => assistantConfig().requireAuth }),
   ],
 })

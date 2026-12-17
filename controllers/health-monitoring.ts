@@ -71,7 +71,7 @@ import {
   readJsonBody,
   reject,
 } from "@Helpers/health-api.ts";
-import { optionalAuth } from "@Helpers/auth.ts";
+import { guard } from "@Helpers/access-guard.ts";
 import {
   type AssistantAccess,
   authorizeVehicle,
@@ -291,7 +291,7 @@ const serveImage = (doc: any) =>
       );
       await next();
     },
-    optionalAuth(),
+    guard(),
   ],
 })
 export default class HealthMonitoringController extends BaseController {

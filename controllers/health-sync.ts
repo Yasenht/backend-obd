@@ -39,6 +39,7 @@ import {
   TripModel,
   TripRoutePartModel,
 } from "@Models/health-extended.ts";
+import { guard } from "@Helpers/access-guard.ts";
 import {
   decodePathValue,
   fail,
@@ -139,7 +140,7 @@ const TrustedSources = [...ConfirmedOdometerSources];
 
 @Controller("/health/", {
   name: "healthSync",
-  middlewares: [scopeVehicleAccount()],
+  middlewares: [guard(), scopeVehicleAccount()],
 })
 export default class HealthSyncController extends BaseController {
   /* ---------------------------------------------------------------------- */

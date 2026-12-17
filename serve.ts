@@ -3,6 +3,7 @@ import "./index.d.ts";
 import { getMemoryUsageDetails, Loader } from "@Core/common/mod.ts";
 import { createAppServer } from "@Core/server.ts";
 import { assertAuthConfiguration } from "@Helpers/auth.ts";
+import { assertRoutesGuarded } from "@Helpers/access-guard.ts";
 
 if (import.meta.main) {
   console.time("Server Startup Time:");
@@ -10,6 +11,9 @@ if (import.meta.main) {
   assertAuthConfiguration();
 
   await Loader.load({ excludeTypes: ["templates", "models"] });
+
+  // One route without access control is enough to expose a user's data.
+  await assertRoutesGuarded();
 
   const { start, end } = createAppServer();
 

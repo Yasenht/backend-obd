@@ -6,9 +6,9 @@
  *  NR3 DELETE /health/vehicles/{v}/trips/{tripId}/route
  *  NR4 DELETE /health/vehicles/{v}/routes
  *
- * §6 / owner decision T3-A: every route endpoint requires the existing bearer
- * token (401), and a vehicle or trip that is not the caller's answers
- * 403 NOT_OWNER whether or not it exists. No other endpoint changes.
+ * Every route endpoint requires a bearer token, also before ENFORCE_AUTH (T3).
+ * A vehicle the caller cannot reach answers 404 VEHICLE_NOT_FOUND, whether or
+ * not it exists (AUTHENTICATION_AND_FLEET_MANAGEMENT §3.5, decision F6).
  */
 import {
   BaseController,
@@ -22,15 +22,9 @@ import {
 } from "@Core/common/mod.ts";
 import { type RouterContext, Status } from "oak";
 
-import { requireAuth } from "@Helpers/auth.ts";
-import { decodePathValue, fail, getAccountId } from "@Helpers/health.ts";
-import {
-  queryParams,
-  readIntParam,
-  reject,
-  resolveVehicle,
-} from "@Helpers/health-api.ts";
-import { loadVehicleFacts } from "@Helpers/assistant-access.ts";
+import { grantOf, guard } from "@Helpers/access-guard.ts";
+import { decodePathValue, fail } from "@Helpers/health.ts";
+import { queryParams, readIntParam, reject } from "@Helpers/health-api.ts";
 import {
   assertRouteKey,
   decryptRoutePoints,
@@ -47,13 +41,6 @@ import { TripModel, TripRoutePartModel } from "@Models/health-extended.ts";
 const DefaultPartsPerPage = 5;
 const MaxPartsPerPage = 10;
 
-const notOwner = (): never =>
-  reject(
-    403,
-    "NOT_OWNER",
-    "This vehicle or trip does not belong to the caller.",
-  );
-
 const unavailable = () =>
   fail(
     Status.ServiceUnavailable,
@@ -62,22 +49,12 @@ const unavailable = () =>
   );
 
 /**
- * The vehicle must belong to the caller (§6.2). An unknown vehicle, one
- * without an owner, or another account's vehicle all answer 403, so the
- * response never reveals whether it exists.
+ * The guard already required a token, a reachable vehicle and the permission
+ * (§6.2). Parts are stored under the vehicle's owner.
  */
-const ownedVehicle = async (ctx: any) => {
-  const Account = getAccountId(ctx);
-  const Resolved = await resolveVehicle(ctx).catch(() => null);
-
-  if (!Account || !Resolved) return notOwner();
-
-  const { owners } = await loadVehicleFacts(Resolved.key);
-  if (!owners.length || owners.some((owner) => owner !== String(Account))) {
-    return notOwner();
-  }
-
-  return { vehicleKey: Resolved.key, account: Account };
+const accessTo = (ctx: any) => {
+  const Grant = grantOf(ctx)!;
+  return { vehicleKey: Grant.key, account: Grant.ownerId };
 };
 
 const tripIdOf = (ctx: any) => {
@@ -88,22 +65,10 @@ const tripIdOf = (ctx: any) => {
   return TripId;
 };
 
-/** A stored trip must be the caller's too; it may also not exist yet (§7). */
-const findOwnTrip = async (
-  access: { vehicleKey: string; account: any },
-  tripId: string,
-) => {
-  const Trip = await TripModel.findOne({
-    vehicleKey: access.vehicleKey,
-    tripId,
-  }).project({ account: 1, deletedAt: 1 });
-
-  if (Trip?.account && String(Trip.account) !== String(access.account)) {
-    notOwner();
-  }
-
-  return Trip;
-};
+/** The stored trip, if it arrived already; parts may come first (§7). */
+const findTrip = (access: { vehicleKey: string }, tripId: string) =>
+  TripModel.findOne({ vehicleKey: access.vehicleKey, tripId })
+    .project({ deletedAt: 1 });
 
 /** Runs `handler`, answering 503 when the encryption key is missing. */
 const withRouteKey = (handler: (ctx: any) => Promise<any>) => ({
@@ -124,7 +89,7 @@ const withRouteKey = (handler: (ctx: any) => Promise<any>) => ({
 
 @Controller("/health/", {
   name: "healthRoutes",
-  middlewares: [requireAuth()],
+  middlewares: [guard()],
 })
 export default class HealthRoutesController extends BaseController {
   /* ---- NR1 upload one part -------------------------------------------- */
@@ -132,7 +97,7 @@ export default class HealthRoutesController extends BaseController {
   @Put("/vehicles/:vehicleId/trips/:tripId/route/:part")
   public putRoutePart(_route: IRoute) {
     return withRouteKey(async (ctx) => {
-      const Access = await ownedVehicle(ctx);
+      const Access = accessTo(ctx);
       const TripId = tripIdOf(ctx);
       const Part = parsePartNumber(ctx.router.params.part);
 
@@ -140,7 +105,7 @@ export default class HealthRoutesController extends BaseController {
       await assertRouteKey();
 
       const Valid = validateRoutePart(await readRouteBody(ctx));
-      const Trip = await findOwnTrip(Access, TripId);
+      const Trip = await findTrip(Access, TripId);
 
       if (Trip?.deletedAt) {
         return fail(
@@ -188,7 +153,7 @@ export default class HealthRoutesController extends BaseController {
         {
           $set: {
             vehicleKey: Access.vehicleKey,
-            account: Access.account,
+            ...(Access.account ? { account: Access.account } : {}),
             tripId: TripId,
             part: Part,
             source: Valid.source,
@@ -205,7 +170,7 @@ export default class HealthRoutesController extends BaseController {
       );
 
       // A delete may have landed meanwhile: the route goes with the trip.
-      if ((await findOwnTrip(Access, TripId))?.deletedAt) {
+      if ((await findTrip(Access, TripId))?.deletedAt) {
         await TripRoutePartModel.deleteMany({
           vehicleKey: Access.vehicleKey,
           tripId: TripId,
@@ -227,7 +192,7 @@ export default class HealthRoutesController extends BaseController {
   @Get("/vehicles/:vehicleId/trips/:tripId/route")
   public getRoute(_route: IRoute) {
     return withRouteKey(async (ctx) => {
-      const Access = await ownedVehicle(ctx);
+      const Access = accessTo(ctx);
       const TripId = tripIdOf(ctx);
       const Params = queryParams(ctx);
       const After = readIntParam(Params, "after", {
@@ -241,7 +206,7 @@ export default class HealthRoutesController extends BaseController {
         fallback: DefaultPartsPerPage,
       });
 
-      const Trip = await findOwnTrip(Access, TripId);
+      const Trip = await findTrip(Access, TripId);
       if (Trip?.deletedAt) {
         return Response.data({ tripId: TripId, parts: [], hasMore: false });
       }
@@ -277,9 +242,8 @@ export default class HealthRoutesController extends BaseController {
   public deleteRoute(_route: IRoute) {
     return {
       handler: async (ctx: IRequestContext<RouterContext<string>>) => {
-        const Access = await ownedVehicle(ctx);
+        const Access = accessTo(ctx);
         const TripId = tripIdOf(ctx);
-        await findOwnTrip(Access, TripId);
 
         const Result = await TripRoutePartModel.deleteMany({
           vehicleKey: Access.vehicleKey,
@@ -300,7 +264,7 @@ export default class HealthRoutesController extends BaseController {
   public deleteAllRoutes(_route: IRoute) {
     return {
       handler: async (ctx: IRequestContext<RouterContext<string>>) => {
-        const Access = await ownedVehicle(ctx);
+        const Access = accessTo(ctx);
 
         const Result = await TripRoutePartModel.deleteMany({
           vehicleKey: Access.vehicleKey,

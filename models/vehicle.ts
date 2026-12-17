@@ -64,7 +64,13 @@ export const VehicleSchema = e.object({
     `veh_${crypto.randomUUID().replaceAll("-", "")}`
   ),
 
+  // The owner (`ownerAccountId` in AUTHENTICATION_AND_FLEET_MANAGEMENT
+  // §10.4). Missing: stored before accounts existed, nobody owns it.
   account: e.optional(e.instanceOf(ObjectId, { instantiate: true })),
+
+  // Set when an ownerless vehicle was claimed (§23).
+  claimedAt: e.optional(e.date()),
+  claimStartedAt: e.optional(e.date()),
 
   // Extended catalog specifications (VEHICLE_CATALOG_BACKEND_REQUIREMENTS.md
   // §2). Validated and normalised by `@Helpers/vehicle-specs.ts`; absent

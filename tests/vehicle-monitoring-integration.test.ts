@@ -1131,17 +1131,17 @@ Deno.test({
       /* ---- Ownership and deletion -------------------------------------- */
 
       await t.step(
-        "ownership: an owned vehicle is 403 for anonymous and other users",
+        "ownership: an owned vehicle is 404 for anonymous and other users",
         async () => {
           const Anonymous = await call("GET", `${PathC}/sensor-anomalies`);
           expect([Anonymous.status, code(Anonymous)]).toEqual([
-            403,
-            "FORBIDDEN",
+            404,
+            "VEHICLE_NOT_FOUND",
           ]);
           const Other = await call("GET", `${PathC}/notifications`, undefined, {
             authorization: `Bearer ${User2.token}`,
           });
-          expect(Other.status).toBe(403);
+          expect(Other.status).toBe(404);
           const Allowed = await call(
             "GET",
             `${PathC}/notifications`,

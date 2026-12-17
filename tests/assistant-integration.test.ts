@@ -813,16 +813,18 @@ Deno.test({
       /* ---- Authentication and ownership -------------------------------- */
 
       await t.step(
-        "ownership: an owned vehicle is 403 for anonymous and other users",
+        "ownership: an owned vehicle is 404 for anonymous and other users",
         async () => {
+          // AUTHENTICATION_AND_FLEET_MANAGEMENT §3.5 replaced the 403, which
+          // confirmed that the vehicle exists.
           const Anonymous = await call("GET", `${AsstC}/conversations`);
-          expect(Anonymous.status).toBe(403);
-          expect(Anonymous.body.messages[0].code).toBe("FORBIDDEN");
+          expect(Anonymous.status).toBe(404);
+          expect(Anonymous.body.messages[0].code).toBe("VEHICLE_NOT_FOUND");
 
           const Other = await call("GET", `${AsstC}/conversations`, undefined, {
             authorization: `Bearer ${User2.token}`,
           });
-          expect(Other.status).toBe(403);
+          expect(Other.status).toBe(404);
 
           const Owner = await call("GET", `${AsstC}/conversations`, undefined, {
             authorization: `Bearer ${User1.token}`,
@@ -840,31 +842,30 @@ Deno.test({
       await t.step(
         "conversation isolation between users on the same vehicle",
         async () => {
-          const Created = await createConversation(AsstA, "req-u1", {
+          const Created = await createConversation(AsstC, "req-u1", {
             authorization: `Bearer ${User1.token}`,
-          });
+          }, KeyC);
           expect(Created.status).toBe(201);
           const Private = Created.body.data.id;
 
           // Anonymous callers and other users never see it.
           expect(
-            (await call("GET", `${AsstA}/conversations/${Private}`)).status,
+            (await call("GET", `${AsstC}/conversations/${Private}`)).status,
           ).toBe(404);
           expect(
-            (await call("GET", `${AsstA}/conversations/${Private}`, undefined, {
+            (await call("GET", `${AsstC}/conversations/${Private}`, undefined, {
               authorization: `Bearer ${User2.token}`,
             })).status,
           ).toBe(404);
-          const Mine = await call("GET", `${AsstA}/conversations`, undefined, {
+          const Mine = await call("GET", `${AsstC}/conversations`, undefined, {
             authorization: `Bearer ${User1.token}`,
           });
           expect(Mine.body.data.results.map((item: any) => item.id)).toEqual([
             Private,
           ]);
-          // The anonymous list does not contain it either.
-          const Anonymous = await call("GET", `${AsstA}/conversations`);
-          expect(Anonymous.body.data.results.map((item: any) => item.id)).not
-            .toContain(Private);
+          // An anonymous caller does not reach the vehicle at all.
+          const Anonymous = await call("GET", `${AsstC}/conversations`);
+          expect(Anonymous.status).toBe(404);
         },
       );
 
@@ -877,7 +878,7 @@ Deno.test({
             expect(Anonymous.status).toBe(401);
             const Signed = await call(
               "GET",
-              `${AsstA}/conversations`,
+              `${AsstC}/conversations`,
               undefined,
               { authorization: `Bearer ${User1.token}` },
             );

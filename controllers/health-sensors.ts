@@ -20,6 +20,7 @@ import {
   MaintenanceRecordModel,
   SensorReadingModel,
 } from "@Models/health.ts";
+import { guard } from "@Helpers/access-guard.ts";
 import {
   bucketSizeMs,
   bucketStart,
@@ -71,7 +72,7 @@ type TimelineType = typeof timelineTypes[number];
 
 @Controller("/health/", {
   name: "healthSensors",
-  middlewares: [scopeVehicleAccount()],
+  middlewares: [guard(), scopeVehicleAccount()],
 })
 export default class HealthSensorsController extends BaseController {
   @Post("/vehicles/:vehicleId/sensors")

@@ -48,16 +48,17 @@ const DayMs = 24 * 60 * MinuteMs;
  * Resolve `{vehicleId}` and verify ownership (R-AUTH-2).
  *
  * Only registered vehicles (`vehicle:<serverId>`) are addressable; local
- * identities are never sent by the app (§2). A vehicle or health profile
- * owned by an account is reachable only by that account (403 otherwise);
- * unowned vehicles stay reachable, matching the rest of the health API while
- * the app has no login.
+ * identities are never sent by the app (§2). The access decision itself is
+ * made by the shared guard (AUTHENTICATION_AND_FLEET_MANAGEMENT §10.7), which
+ * answers 404 for a vehicle the caller cannot reach.
  */
 export const authorizeVehicle = async (
   ctx: any,
   language: AssistantLanguage = "ar",
 ): Promise<AssistantAccess> => {
-  const Resolved = await resolveVehicle(ctx).catch(() => null);
+  // Ownership, membership and permission were checked by `guard()`.
+  const Grant = ctx?.router?.state?.grant ?? ctx?.state?.grant;
+  const Resolved = Grant ? await resolveVehicle(ctx).catch(() => null) : null;
 
   if (!Resolved || !Resolved.key.startsWith("vehicle:")) {
     return reject(
@@ -69,14 +70,6 @@ export const authorizeVehicle = async (
 
   const Facts = await loadVehicleFacts(Resolved.key);
   const Account = getAccountId(ctx);
-  const Owners = Facts.owners;
-
-  if (
-    Owners.length &&
-    (!Account || Owners.some((owner) => owner !== String(Account)))
-  ) {
-    return reject(403, "FORBIDDEN", assistantText("FORBIDDEN", language));
-  }
 
   return {
     vehicleKey: Resolved.key,

@@ -24,6 +24,9 @@ import {
   InputVehicleTelemetrySchema,
   VehicleTelemetryModel,
 } from "@Models/vehicle-telemetry.ts";
+import { callerOf, guard } from "@Helpers/access-guard.ts";
+import { recordEvent } from "@Helpers/auth.ts";
+import { claimVehicle } from "@Helpers/vehicle-claims.ts";
 import { ensureProfile, fail, getAccountId } from "@Helpers/health.ts";
 import { isPlainObject, readJsonBody } from "@Helpers/health-api.ts";
 import {
@@ -190,6 +193,7 @@ const buildSearchHandler = (route: IRoute) =>
 
 @Controller("/vehicles/", {
   name: "vehicles",
+  middlewares: [guard()],
 })
 export default class VehiclesController extends BaseController {
   @Post("/")
@@ -232,6 +236,11 @@ export default class VehiclesController extends BaseController {
           vin: Body.vin,
         });
 
+        // §23: the caller's own car again is the same car, not a conflict.
+        if (Existing && Account) {
+          return Response.statusCode(Status.OK).data(Existing);
+        }
+
         if (Existing) {
           return Response
             .statusCode(Status.Conflict)
@@ -239,6 +248,40 @@ export default class VehiclesController extends BaseController {
               code: "VEHICLE_ALREADY_REGISTERED",
               vehicle: Existing,
             });
+        }
+
+        // §23: a car stored before accounts existed goes to the caller with
+        // the same `_id`; its older records stay hidden.
+        if (Account) {
+          const Ownerless = await VehicleModel.findOne({
+            account: ownerOrNone(undefined),
+            vin: Body.vin,
+          });
+
+          if (Ownerless && await claimVehicle(Ownerless, Account)) {
+            await VehicleModel.updateOne({ _id: Ownerless._id }, {
+              $set: {
+                ...Body,
+                ...(Specs && Object.keys(Specs).length ? { specs: Specs } : {}),
+              },
+            });
+            await ensureProfile(Ownerless.id, {
+              displayName: Body.vehicle_name,
+              vin: Body.vin,
+              make: Body.make,
+              model: Body.model,
+              year: Body.year,
+            }, Account);
+            await recordEvent(ctx, "vehicle.claimed", {
+              accountId: callerOf(ctx)?.account._id,
+              targetType: "vehicle",
+              targetId: Ownerless._id.toHexString(),
+            });
+
+            return Response.statusCode(Status.Created).data(
+              (await VehicleModel.findOne({ _id: Ownerless._id }))!,
+            );
+          }
         }
 
         try {
