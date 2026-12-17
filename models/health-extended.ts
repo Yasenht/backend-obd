@@ -387,6 +387,13 @@ export const TripSchema = e.object({
   // trip_summary_v1 payload (§6.9) as received.
   payload: e.any(),
   receivedAt: e.date(),
+  // Who uploaded it, and the driver when that is certain
+  // (AUTHENTICATION_AND_FLEET_MANAGEMENT §10.9).
+  recordedByAccountId: AccountField,
+  driverMemberId: e.optional(
+    // `null` first: the id validator would turn null into a new random id.
+    e.or([e.null(), e.instanceOf(ObjectId, { instantiate: true })]),
+  ),
   // Tombstone (NO1): set when the user deletes the trip; never cleared.
   deletedAt: NullableDate(),
   ...TimestampFields,
@@ -404,6 +411,10 @@ TripModel.createIndex(
   {
     key: { vehicleKey: 1, startedAt: -1 },
     name: "trip_vehicle_time",
+  },
+  {
+    key: { driverMemberId: 1, startedAt: 1 },
+    name: "trip_driver_time",
   },
   {
     // N13 `since` reads and the NO2 version (latest receivedAt).
@@ -465,6 +476,9 @@ export const NotificationTypes = [
   "vehicleCommunicationLost",
   "healthScoreDropped",
   "baselineDeviation",
+  // Server only, for fleet vehicles (AUTHENTICATION_AND_FLEET_MANAGEMENT
+  // §14.2).
+  "tripCompleted",
 ] as const;
 
 export const NotificationSeverities = [
@@ -579,6 +593,49 @@ CapabilitySnapshotModel.createIndex(
   {
     key: { vehicleKey: 1, version: 1 },
     name: "capability_version_unique",
+    unique: true,
+  },
+);
+
+/* -------------------------------------------------------------------------- */
+/* Trip routes (TRIP_ROUTE_AND_TELEMETRY_BACKEND_REQUIREMENTS.md NR1–NR4)     */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * One uploaded part of a trip's route. Points are stored gzip-compressed and
+ * encrypted (AES-256-GCM, `iv` + `data`); only the part's time range and
+ * point count are stored in the clear, for ordering checks.
+ *
+ * Deliberately NOT in `ExtendedVehicleModels`: identity migration (H6) does
+ * not require a token, so routes are never moved to another vehicle key.
+ * Vehicle deletion (H7) deletes them explicitly.
+ */
+export const TripRoutePartSchema = e.object({
+  _id: IdField,
+  vehicleKey: e.string().min(1).max(300),
+  account: AccountField,
+  tripId: e.string().min(1).max(200),
+  part: e.number().int().min(0).max(999),
+  source: e.string().min(1).max(60),
+  last: e.boolean(),
+  pointCount: e.number().int().min(1).max(1000),
+  firstAt: e.date(),
+  lastAt: e.date(),
+  iv: e.string().min(1).max(64),
+  data: e.string().min(1).max(2_000_000),
+  ...TimestampFields,
+});
+
+export const TripRoutePartModel = Mongo.model(
+  "tripRoutePart",
+  TripRoutePartSchema,
+);
+touchUpdatedAt(TripRoutePartModel);
+
+TripRoutePartModel.createIndex(
+  {
+    key: { vehicleKey: 1, tripId: 1, part: 1 },
+    name: "trip_route_part_unique",
     unique: true,
   },
 );

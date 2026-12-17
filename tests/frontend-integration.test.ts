@@ -17,6 +17,8 @@ Deno.test({
     Env.configuration = {
       ...Env.getAll(),
       DATABASE_CONNECTION_STRING: db.toString(),
+      // This suite also covers requests without an account.
+      ENFORCE_AUTH: "0",
     };
     await Loader.load({ excludeTypes: ["templates", "models"] });
     const server = createAppServer();

@@ -11,15 +11,13 @@
  */
 import "../index.d.ts";
 import { expect } from "expect";
-import { ObjectId } from "mongo";
 import { Env, Loader } from "@Core/common/mod.ts";
 import { createAppServer } from "@Core/server.ts";
-import { signJwt } from "@Helpers/auth.ts";
+import { createSignedIn } from "./fixtures/accounts.ts";
 import { sha256Bytes } from "@Helpers/health.ts";
 import { createNotification } from "@Helpers/notifications.ts";
 import { loadSensorAnomalies } from "@Helpers/assistant-retrieval.ts";
 import { VehicleModel } from "@Models/vehicle.ts";
-import { AccountModel } from "@Models/account.ts";
 import { HealthNotificationModel } from "@Models/health-extended.ts";
 import {
   AlertThresholdsModel,
@@ -127,6 +125,8 @@ Deno.test({
     setEnv({
       DATABASE_CONNECTION_STRING: Mongo.url,
       JWT_SECRET: "monitoring-integration-secret-0123456789abcdef",
+      // This suite also covers requests without an account.
+      ENFORCE_AUTH: "0",
       GEMINI_API_KEY: "",
     });
 
@@ -166,22 +166,9 @@ Deno.test({
       const [PathA, PathB, PathC, PathD, PathE] = [KeyA, KeyB, KeyC, KeyD, KeyE]
         .map(path);
 
-      const accounts = await Promise.all(["one", "two"].map(async (name) => {
-        const Id = new ObjectId();
-        await AccountModel.create({
-          _id: Id,
-          email: `${name}@example.test`,
-          passwordHash: "x".repeat(43),
-          passwordSalt: "y".repeat(22),
-          displayName: name,
-          consent: {
-            termsVersion: "1",
-            privacyVersion: "1",
-            acceptedAt: new Date(),
-          },
-        } as any);
-        return { id: Id, token: await signJwt({ sub: Id.toHexString() }) };
-      }));
+      const accounts = await Promise.all(
+        ["user.one", "user.two"].map(createSignedIn),
+      );
       const [User1, User2] = accounts;
       await VehicleModel.updateOne({ id: Ids[2] }, {
         $set: { account: User1.id },
@@ -1146,17 +1133,17 @@ Deno.test({
       /* ---- Ownership and deletion -------------------------------------- */
 
       await t.step(
-        "ownership: an owned vehicle is 403 for anonymous and other users",
+        "ownership: an owned vehicle is 404 for anonymous and other users",
         async () => {
           const Anonymous = await call("GET", `${PathC}/sensor-anomalies`);
           expect([Anonymous.status, code(Anonymous)]).toEqual([
-            403,
-            "FORBIDDEN",
+            404,
+            "VEHICLE_NOT_FOUND",
           ]);
           const Other = await call("GET", `${PathC}/notifications`, undefined, {
             authorization: `Bearer ${User2.token}`,
           });
-          expect(Other.status).toBe(403);
+          expect(Other.status).toBe(404);
           const Allowed = await call(
             "GET",
             `${PathC}/notifications`,

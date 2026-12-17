@@ -21,6 +21,7 @@ import {
   analyzeDtcRequest,
   MongoDtcCache,
 } from "@Jobs/dtc-analysis.service.ts";
+import { guard, requireBodyVehicle } from "@Helpers/access-guard.ts";
 import { normalizeDtcRequest } from "@Helpers/dtc-output.ts";
 import { KB, readJsonBody } from "@Helpers/health-api.ts";
 import { fail } from "@Helpers/health.ts";
@@ -37,6 +38,7 @@ const usesLegacyPrompt = async () =>
 
 @Controller("/analyze/dtc/", {
   name: "analyzeDtc",
+  middlewares: [guard()],
 })
 export default class AnalyzeDtcController extends BaseController {
   @Post("/")
@@ -67,6 +69,11 @@ export default class AnalyzeDtcController extends BaseController {
               deepOptions: { allowUnexpectedProps: true },
             },
           );
+
+          // A vehicle named here is checked like one in a path (§4.2).
+          if (Body.vehicleId) {
+            await requireBodyVehicle(ctx, Body.vehicleId, "dtc.read");
+          }
 
           // An empty list means "no codes were submitted", which is not
           // evidence that the vehicle is healthy (BACKEND_API_REQUIREMENTS E2).

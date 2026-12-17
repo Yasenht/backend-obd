@@ -37,6 +37,12 @@ import {
   VinSchema,
 } from "@Models/health.ts";
 import {
+  callerOf,
+  grantOf,
+  guard,
+  requireBodyVehicle,
+} from "@Helpers/access-guard.ts";
+import {
   accountFilter,
   containsModifyingCommand,
   decodePathValue,
@@ -53,9 +59,21 @@ import {
   scopeVehicleAccount,
   touchProfileScanTimes,
 } from "@Helpers/health.ts";
+import { recordEvent } from "@Helpers/auth.ts";
+import {
+  assertRecordedInTime,
+  isFull,
+  isLateUpload,
+  isOwnRecord,
+  may,
+} from "@Helpers/member-rules.ts";
+import { vehicleKeysOf } from "@Helpers/access.ts";
+import { NotificationPreferencesModel } from "@Models/vehicle-monitoring.ts";
+import { visibleVehicleIds } from "@Helpers/fleet-access.ts";
 import {
   DtcClearEventModel,
   ExtendedVehicleModels,
+  TripRoutePartModel,
 } from "@Models/health-extended.ts";
 import {
   backfillLegacyReads,
@@ -183,13 +201,15 @@ const moveRecords = async (
 
 @Controller("/health/", {
   name: "health",
-  middlewares: [scopeVehicleAccount()],
+  middlewares: [guard(), scopeVehicleAccount()],
 })
 export default class HealthController extends BaseController {
   /* ---------------------------------------------------------------------- */
   /* Vehicle profiles                                                       */
   /* ---------------------------------------------------------------------- */
 
+  // Lists across vehicles need a signed-in account: without one this returned
+  // every profile (AUTHENTICATION_AND_FLEET_MANAGEMENT §24 phase 0).
   @Get("/vehicles/profiles")
   public listProfiles(_route: IRoute) {
     return {
@@ -201,7 +221,19 @@ export default class HealthController extends BaseController {
           { name: "health.profiles.query" },
         );
 
-        const Filter: Record<string, any> = accountFilter(ctx, {});
+        // The caller's own profiles and those of reachable fleet vehicles.
+        const Shared = await VehicleModel.find({
+          _id: { $in: await visibleVehicleIds(callerOf(ctx)!) },
+        } as any);
+        const Visible = {
+          $or: [
+            accountFilter(ctx, {}),
+            {
+              key: { $in: Shared.flatMap((item: any) => vehicleKeysOf(item)) },
+            },
+          ],
+        };
+        const Filter: Record<string, any> = { $and: [Visible] };
 
         if (Query.vin) Filter.vin = Query.vin.trim().toUpperCase();
 
@@ -347,6 +379,9 @@ export default class HealthController extends BaseController {
           await ctx.router.request.body.json(),
           { name: "health.migrate.body" },
         );
+
+        // The path vehicle was checked by the guard; this one is in the body.
+        await requireBodyVehicle(ctx, Body.fromVehicleId, "owner");
 
         const FromKey = await normalizeVehicleKey(Body.fromVehicleId);
         const ToKey = await normalizeVehicleKey(ctx.router.params.vehicleId);
@@ -512,7 +547,20 @@ export default class HealthController extends BaseController {
           ...ExtendedVehicleModels.map((Model: any) =>
             Model.deleteMany({ vehicleKey: Key })
           ),
+          // Members' own preferences are stored under `<key>#<account>`.
+          NotificationPreferencesModel.collection.deleteMany({
+            vehicleKey: { $gte: `${Key}#`, $lt: `${Key}$` },
+          }),
+          // Routes are not in ExtendedVehicleModels (never migrated), but
+          // they go with the vehicle (TRIP_ROUTE_AND_TELEMETRY §6.5).
+          TripRoutePartModel.deleteMany({ vehicleKey: Key }),
         ]);
+
+        await recordEvent(ctx, "vehicle.health_deleted", {
+          accountId: callerOf(ctx)?.account._id,
+          targetType: "vehicle",
+          targetId: Key,
+        });
 
         await HealthTombstoneModel.create({
           entity: "vehicle",
@@ -543,6 +591,7 @@ export default class HealthController extends BaseController {
 
         // §2.9: timestamps must carry an explicit offset; never guess.
         const StartedAt = requireTimestamp(RawBody.startedAt, "startedAt");
+        assertRecordedInTime(ctx, StartedAt);
         const CompletedAt = optionalTimestamp(
           RawBody.completedAt,
           "completedAt",
@@ -755,6 +804,11 @@ export default class HealthController extends BaseController {
           // Echoed exactly; the client verifies id, vehicleId and vin.
           vehicleId: Body.vehicleId?.trim() || Profile.key,
         };
+        // Who recorded it: such a person may read it back without
+        // `diagnostics.history` (AUTHENTICATION_AND_FLEET_MANAGEMENT §4.2).
+        const Recorder = callerOf(ctx)
+          ? { recordedByAccountId: callerOf(ctx)!.account._id }
+          : {};
 
         const Existing = await DiagnosticScanModel.findOne({
           vehicleKey: Profile.key,
@@ -763,6 +817,7 @@ export default class HealthController extends BaseController {
 
         if (Existing) {
           if (
+            (!isFull(ctx) && !isOwnRecord(ctx, Existing)) ||
             new Date(Existing.startedAt).getTime() !== StartedAt.getTime() ||
             (Existing.vin && Body.vin &&
               Existing.vin !== Body.vin.toUpperCase())
@@ -790,7 +845,7 @@ export default class HealthController extends BaseController {
           );
         } else {
           try {
-            await DiagnosticScanModel.create(Doc);
+            await DiagnosticScanModel.create({ ...Doc, ...Recorder });
           } catch (error) {
             if (!isDuplicateKeyError(error)) throw error;
             return fail(
@@ -815,6 +870,13 @@ export default class HealthController extends BaseController {
         if (Saved) {
           await recordDtcRead(readFromScan(Saved));
           await rebuildDtcLifecycle(Profile.key);
+        }
+
+        // After the assignment ended: the id only, no data (§10.10).
+        if (isLateUpload(ctx)) {
+          return Response
+            .statusCode(Existing ? Status.OK : Status.Created)
+            .data({ id: ScanId });
         }
 
         return Response
@@ -990,7 +1052,12 @@ export default class HealthController extends BaseController {
           scanId: decodePathValue(ctx.router.params.scanId),
         });
 
-        if (!Scan) {
+        // With only `diagnostics.run`: the caller's own scans. Anything else
+        // is unknown, not forbidden: the app reads a scan before saving it.
+        if (
+          !Scan ||
+          (!may(ctx, "diagnostics.history") && !isOwnRecord(ctx, Scan))
+        ) {
           return fail(
             Status.NotFound,
             "SCAN_NOT_FOUND",
@@ -1024,7 +1091,12 @@ export default class HealthController extends BaseController {
           scanId: decodePathValue(ctx.router.params.scanId),
         });
 
-        if (!Scan) {
+        // With only `diagnostics.run`: the caller's own scans. Anything else
+        // is unknown, not forbidden: the app reads a scan before saving it.
+        if (
+          !Scan ||
+          (!may(ctx, "diagnostics.history") && !isOwnRecord(ctx, Scan))
+        ) {
           return fail(
             Status.NotFound,
             "SCAN_NOT_FOUND",
@@ -1264,6 +1336,12 @@ export default class HealthController extends BaseController {
         }
 
         await rebuildDtcLifecycle(Profile.key);
+
+        await recordEvent(ctx, "dtc.cleared", {
+          accountId: callerOf(ctx)?.account._id,
+          targetType: "vehicle",
+          targetId: grantOf(ctx)?.key,
+        });
 
         return Response
           .statusCode(Created ? Status.Created : Status.OK)

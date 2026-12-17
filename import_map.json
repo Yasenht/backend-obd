@@ -13,6 +13,7 @@
     "dfs": "jsr:@std/fs@1.0.21",
     "flags/parse-args": "jsr:@std/cli@1.0.25/parse-args",
     "expect": "jsr:@std/expect@1.0.17",
+    "hash-wasm": "npm:hash-wasm@4.12.0",
     "dotenv": "jsr:@std/dotenv@0.225.6",
     "stringcase": "https://deno.land/x/case@2.2.0/mod.ts",
     "pluralize": "https://deno.land/x/deno_plural@2.0.0/mod.ts",

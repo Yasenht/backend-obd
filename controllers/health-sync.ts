@@ -37,7 +37,21 @@ import {
   MultiSessionAnalysisModel,
   OdometerReadingModel,
   TripModel,
+  TripRoutePartModel,
 } from "@Models/health-extended.ts";
+import { grantOf, guard } from "@Helpers/access-guard.ts";
+import { notifyTripCompleted } from "@Jobs/fleet-alerts.service.ts";
+import {
+  assertRecordedInTime,
+  isFull,
+  isLateUpload,
+  isOwnRecord,
+  may,
+  recordedBy,
+  refuseForeignRecord,
+  requirePermission,
+  tripScope,
+} from "@Helpers/member-rules.ts";
 import {
   decodePathValue,
   fail,
@@ -62,6 +76,7 @@ import {
   runIdempotent,
 } from "@Helpers/health-api.ts";
 import {
+  keepTripOdometerStart,
   mergeOdometerHistory,
   validateCapabilities,
   validateLiveRecording,
@@ -137,7 +152,7 @@ const TrustedSources = [...ConfirmedOdometerSources];
 
 @Controller("/health/", {
   name: "healthSync",
-  middlewares: [scopeVehicleAccount()],
+  middlewares: [guard(), scopeVehicleAccount()],
 })
 export default class HealthSyncController extends BaseController {
   /* ---------------------------------------------------------------------- */
@@ -175,10 +190,16 @@ export default class HealthSyncController extends BaseController {
 
         await ensureVehicleProfile(ctx, Vehicle);
 
-        const Items = Valid.items.map(({ vehicleId: _v, ...item }: any) => ({
+        const Sent = Valid.items.map(({ vehicleId: _v, ...item }: any) => ({
           ...item,
           vehicleId: Vehicle.key,
         }));
+        // Every phone that knows an odometer reading sends this request, also
+        // one whose plan is still empty. Without `maintenance.create` the
+        // items are ignored, not refused: the app would repeat a 403 for days
+        // (AUTHENTICATION_AND_FLEET_MANAGEMENT §4.2).
+        const MayEditItems = may(ctx, "maintenance.create");
+        const MayEditOdometer = may(ctx, "odometer.update");
 
         for (let Attempt = 0; Attempt < 3; Attempt++) {
           const Existing = await MaintenancePlanModel.findOne({
@@ -197,8 +218,12 @@ export default class HealthSyncController extends BaseController {
           // the phone sent fewer readings.
           const History = mergeOdometerHistory(
             (Existing?.odometerHistory as any[]) ?? [],
-            Valid.odometerHistory,
+            MayEditOdometer ? Valid.odometerHistory : [],
           );
+          // An empty list never erases a stored plan.
+          const Items = MayEditItems && Sent.length
+            ? Sent
+            : (Existing?.items as any[]) ?? [];
 
           if (!Existing) {
             try {
@@ -266,7 +291,13 @@ export default class HealthSyncController extends BaseController {
           vehicleKey: Vehicle.key,
         });
 
-        return Response.data(presentPlan(Plan) as any);
+        const Shown = presentPlan(Plan);
+        // With only `odometer.update`: the readings, not the plan (§4.2).
+        return Response.data(
+          (Shown && !may(ctx, "maintenance.view")
+            ? { ...Shown, items: [] }
+            : Shown) as any,
+        );
       },
     };
   }
@@ -282,6 +313,11 @@ export default class HealthSyncController extends BaseController {
         const Vehicle = await resolveVehicle(ctx);
         const Raw = await readJsonBody(ctx, 16 * KB);
         const Valid = validateOdometerReading(Raw);
+        // Trip distance arrives as an estimated reading (§4.2).
+        if (Valid.source !== "estimated") {
+          requirePermission(ctx, "odometer.update");
+        }
+        assertRecordedInTime(ctx, Valid.recordedAt);
         const Key = resolveIdempotencyKey(ctx, null, "Idempotency-Key");
 
         return await runIdempotent(
@@ -333,7 +369,7 @@ export default class HealthSyncController extends BaseController {
               status: Status.Created,
               data: {
                 accepted: true,
-                ...(Warning ? { warning: Warning } : {}),
+                ...(Warning && !isLateUpload(ctx) ? { warning: Warning } : {}),
               },
             };
           },
@@ -355,6 +391,8 @@ export default class HealthSyncController extends BaseController {
         const Valid = validateTrip(Raw);
 
         await assertSameVehicle(Raw.vehicle_id, Vehicle, "vehicle_id");
+        assertRecordedInTime(ctx, Valid.startedAt);
+        const Recorder = await recordedBy(ctx, Valid.startedAt);
 
         const Key = resolveIdempotencyKey(ctx, Valid.tripId, "trip_id");
 
@@ -390,8 +428,13 @@ export default class HealthSyncController extends BaseController {
                       : {}),
                     startedAt: Valid.startedAt,
                     completeness: Valid.completeness,
-                    payload: Raw,
+                    // The first saved odometer.start_km never changes (§3).
+                    payload: keepTripOdometerStart(Existing?.payload, Raw),
                     receivedAt: new Date(),
+                    // An edit by someone else does not change the recorder.
+                    ...(!Existing || isOwnRecord(ctx, Existing)
+                      ? Recorder
+                      : {}),
                   },
                   $setOnInsert: { createdAt: new Date() },
                 },
@@ -399,6 +442,9 @@ export default class HealthSyncController extends BaseController {
               );
 
             let Existing = await TripModel.findOne(Filter);
+            if (Existing && !isFull(ctx) && !isOwnRecord(ctx, Existing)) {
+              refuseForeignRecord(ctx);
+            }
             if (Existing?.deletedAt) return tripDeleted(Valid.tripId);
 
             try {
@@ -411,6 +457,18 @@ export default class HealthSyncController extends BaseController {
               if (Existing?.deletedAt) return tripDeleted(Valid.tripId);
 
               await upsert();
+            }
+
+            // Fleet vehicles only; the alert never delays or fails the trip.
+            const Registered = grantOf(ctx)?.vehicle;
+            if (!Existing && Registered) {
+              const Km = Raw.distance?.km;
+              await notifyTripCompleted(
+                Registered,
+                Vehicle.key,
+                Valid.tripId,
+                typeof Km === "number" ? Km : null,
+              ).catch(() => null);
             }
 
             return {
@@ -435,8 +493,12 @@ export default class HealthSyncController extends BaseController {
         // deletions are returned as tombstones. Without it the list keeps its
         // original shape and leaves deleted trips out, for older app versions.
         const Filter = Since
-          ? { vehicleKey: Vehicle.key, receivedAt: { $gte: Since } }
-          : { vehicleKey: Vehicle.key, deletedAt: null };
+          ? {
+            vehicleKey: Vehicle.key,
+            receivedAt: { $gte: Since },
+            ...tripScope(ctx),
+          }
+          : { vehicleKey: Vehicle.key, deletedAt: null, ...tripScope(ctx) };
 
         const [Results, Total] = await Promise.all([
           TripModel.find(Filter)
@@ -449,7 +511,11 @@ export default class HealthSyncController extends BaseController {
         ]);
 
         return Response.data({
-          results: Results.map(presentTrip),
+          results: Results.map(presentTrip).map((trip: any) => {
+            if (may(ctx, "fuel.view")) return trip;
+            const { fuel: _fuel, ...Rest } = trip;
+            return Rest;
+          }),
           totalCount: Total,
         });
       },
@@ -472,6 +538,15 @@ export default class HealthSyncController extends BaseController {
           );
         }
 
+        // Own trips only; the vehicle's owner may delete any (§4.2).
+        if (!isFull(ctx)) {
+          const Trip = await TripModel.findOne({
+            vehicleKey: Vehicle.key,
+            tripId: TripId,
+          });
+          if (Trip && !isOwnRecord(ctx, Trip)) refuseForeignRecord(ctx);
+        }
+
         // Idempotent: only the first delete sets the tombstone. receivedAt
         // moves so that readers using `since` see the deletion. A trip the
         // server never received has nothing to delete, and still succeeds.
@@ -481,6 +556,13 @@ export default class HealthSyncController extends BaseController {
           { vehicleKey: Vehicle.key, tripId: TripId, deletedAt: null },
           { $set: { deletedAt: Now, receivedAt: Now } },
         );
+
+        // The route (location data) goes with the trip; the summary stays
+        // as a tombstone (owner decision T4-A, TRIP_ROUTE §6.5).
+        await TripRoutePartModel.deleteMany({
+          vehicleKey: Vehicle.key,
+          tripId: TripId,
+        });
 
         return Response.data({ tripId: TripId, deleted: true });
       },
@@ -595,6 +677,7 @@ export default class HealthSyncController extends BaseController {
         const Vehicle = await resolveVehicle(ctx);
         const Raw = await readJsonBody(ctx, 5 * MB);
         const Valid = validateLiveRecording(Raw);
+        assertRecordedInTime(ctx, Valid.startedAt);
 
         await assertSameVehicle(Raw.vehicleId, Vehicle, "vehicleId");
 

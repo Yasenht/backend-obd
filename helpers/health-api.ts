@@ -6,7 +6,7 @@
  */
 import { ObjectId } from "mongo";
 import { Response } from "@Core/common/mod.ts";
-import { VehicleModel } from "@Models/vehicle.ts";
+import { registeredVehicleFilter, VehicleModel } from "@Models/vehicle.ts";
 import { VehicleProfileModel } from "@Models/health.ts";
 import { IdempotencyRecordModel } from "@Models/health-extended.ts";
 import {
@@ -215,7 +215,10 @@ export const resolveVehicle = async (ctx: any): Promise<ResolvedVehicle> => {
   if (Profile) return { key: Key, profileExists: true };
 
   if (Key.startsWith("vehicle:")) {
-    const Vehicle = await VehicleModel.findOne({ id: Key.slice(8) });
+    // The app may use the Mongo `_id` or the public id (§3.8).
+    const Vehicle = await VehicleModel.findOne(
+      registeredVehicleFilter(Key.slice(8)),
+    );
     if (Vehicle) return { key: Key, profileExists: false };
   }
 

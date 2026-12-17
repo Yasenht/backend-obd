@@ -7,6 +7,7 @@ import {
   parseQueryParams,
   Post,
   Put,
+  RawResponse,
   Response,
   Versioned,
 } from "@Core/common/mod.ts";
@@ -24,7 +25,13 @@ import {
   InputVehicleTelemetrySchema,
   VehicleTelemetryModel,
 } from "@Models/vehicle-telemetry.ts";
+import { callerOf, guard } from "@Helpers/access-guard.ts";
+import { may } from "@Helpers/member-rules.ts";
+import { fleetContext, visibleVehicleIds } from "@Helpers/fleet-access.ts";
+import { recordEvent } from "@Helpers/auth.ts";
+import { claimVehicle } from "@Helpers/vehicle-claims.ts";
 import { ensureProfile, fail, getAccountId } from "@Helpers/health.ts";
+import { problem, problemBody } from "@Helpers/envelope.ts";
 import { isPlainObject, readJsonBody } from "@Helpers/health-api.ts";
 import {
   normalizeVehicleSpecs,
@@ -62,6 +69,8 @@ const SearchQuerySchema = e.deepCast(e.object(
   { allowUnexpectedProps: true },
 ));
 
+const FullVinPattern = /^[A-HJ-NPR-Z0-9]{17}$/;
+
 const escapeRegExp = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -71,8 +80,13 @@ const isDuplicateKeyError = (error: unknown) =>
   "code" in error &&
   (error as { code?: number }).code === 11000;
 
+/** `null` matches vehicles without an owner; the schema has no null type. */
+// deno-lint-ignore no-explicit-any
+const ownerOrNone = (account: ObjectId | undefined): any => account ?? null;
+
+/** Without an account only ownerless vehicles match. */
 const vehicleFilter = (id: string, account: ObjectId | undefined) => ({
-  account,
+  account: ownerOrNone(account),
   $or: [
     { id },
     ...(ObjectId.isValid(id) ? [{ _id: new ObjectId(id) }] : []),
@@ -144,11 +158,33 @@ const buildSearchHandler = (route: IRoute) =>
         });
       }
 
+      // AUTHENTICATION_AND_FLEET_MANAGEMENT §24 phase 0: without a token only
+      // a complete VIN answers, and only for a vehicle without an owner. A
+      // partial or name search would list other people's vehicles.
       const Account = getAccountId(ctx);
-      const Filters: Record<string, unknown> = {
-        account: Account,
-        $and: Conditions,
-      };
+      const FullVin = [Vin, SearchTerm.toUpperCase()].find((value) =>
+        FullVinPattern.test(value)
+      );
+
+      if (!Account && !FullVin) {
+        return Response.data({
+          count: 0,
+          totalCount: Query.includeTotalCount ? 0 : undefined,
+          results: [],
+        });
+      }
+
+      const Caller = callerOf(ctx);
+      const Filters: Record<string, unknown> = Caller
+        ? {
+          $and: [{
+            $or: [
+              { account: Caller.account._id },
+              { _id: { $in: await visibleVehicleIds(Caller) } },
+            ],
+          }, ...Conditions],
+        }
+        : { account: null, vin: FullVin };
 
       const Results = await VehicleModel
         .find(Filters)
@@ -167,8 +203,33 @@ const buildSearchHandler = (route: IRoute) =>
     },
   });
 
+/**
+ * Who owns a newly registered vehicle (AUTHENTICATION_AND_FLEET_MANAGEMENT
+ * §10.4). A car registered by a fleet-managed account belongs to the fleet's
+ * owner: it must not leave with an employee.
+ */
+// deno-lint-ignore no-explicit-any
+const registrationOwner = async (ctx: any): Promise<ObjectId | undefined> => {
+  const Caller = callerOf(ctx);
+  if (!Caller) return undefined;
+  if (Caller.account.accountType !== "fleet_managed") {
+    return Caller.account._id;
+  }
+
+  const Context = Caller.account.managedByFleetId &&
+    await fleetContext(Caller, Caller.account.managedByFleetId);
+  if (!Context?.permissions.has("fleet.vehicles.manage")) {
+    throw RawResponse.statusCode(403).body(
+      problemBody(ctx, problem(403, "FORBIDDEN")),
+      "application/json",
+    );
+  }
+  return Context.fleet.ownerAccountId;
+};
+
 @Controller("/vehicles/", {
   name: "vehicles",
+  middlewares: [guard()],
 })
 export default class VehiclesController extends BaseController {
   @Post("/")
@@ -205,11 +266,16 @@ export default class VehiclesController extends BaseController {
           ? null
           : parseVehicleSpecs(RawSpecs, { unknownKeys: "ignore" });
 
-        const Account = getAccountId(ctx);
+        const Account = await registrationOwner(ctx);
         const Existing = await VehicleModel.findOne({
-          account: Account,
+          account: ownerOrNone(Account),
           vin: Body.vin,
         });
+
+        // §23: the caller's own car again is the same car, not a conflict.
+        if (Existing && Account) {
+          return Response.statusCode(Status.OK).data(Existing);
+        }
 
         if (Existing) {
           return Response
@@ -218,6 +284,40 @@ export default class VehiclesController extends BaseController {
               code: "VEHICLE_ALREADY_REGISTERED",
               vehicle: Existing,
             });
+        }
+
+        // §23: a car stored before accounts existed goes to the caller with
+        // the same `_id`; its older records stay hidden.
+        if (Account) {
+          const Ownerless = await VehicleModel.findOne({
+            account: ownerOrNone(undefined),
+            vin: Body.vin,
+          });
+
+          if (Ownerless && await claimVehicle(Ownerless, Account)) {
+            await VehicleModel.updateOne({ _id: Ownerless._id }, {
+              $set: {
+                ...Body,
+                ...(Specs && Object.keys(Specs).length ? { specs: Specs } : {}),
+              },
+            });
+            await ensureProfile(Ownerless.id, {
+              displayName: Body.vehicle_name,
+              vin: Body.vin,
+              make: Body.make,
+              model: Body.model,
+              year: Body.year,
+            }, Account);
+            await recordEvent(ctx, "vehicle.claimed", {
+              accountId: callerOf(ctx)?.account._id,
+              targetType: "vehicle",
+              targetId: Ownerless._id.toHexString(),
+            });
+
+            return Response.statusCode(Status.Created).data(
+              (await VehicleModel.findOne({ _id: Ownerless._id }))!,
+            );
+          }
         }
 
         try {
@@ -319,7 +419,13 @@ export default class VehiclesController extends BaseController {
         return Response.data({
           vehicle: Vehicle,
 
-          latestTelemetry: LatestTelemetry ?? undefined,
+          // Hidden without `live.view`, and for a claimed car when it is older
+          // than the claim (§4.2, §23).
+          latestTelemetry: LatestTelemetry && may(ctx, "live.view") &&
+              (!Vehicle.claimedAt ||
+                new Date(LatestTelemetry.createdAt) >= Vehicle.claimedAt)
+            ? LatestTelemetry
+            : undefined,
         });
       },
     });

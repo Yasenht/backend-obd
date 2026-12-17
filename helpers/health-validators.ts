@@ -574,17 +574,10 @@ export const validateTrip = (raw: Record<string, any>) => {
     invalid("ended_at", "cannot be before started_at");
   }
 
-  requireEnum(
-    raw.end_reason,
-    "end_reason",
-    [
-      "userStopped",
-      "engineOff",
-      "connectionLost",
-      "appClosed",
-      "unknown",
-    ] as const,
-  );
+  // Known values: userStopped, engineOff, connectionLost, appClosed, unknown,
+  // deviceDisconnected, ecuConnectionLost. Newer app values are kept as text
+  // (TRIP_ROUTE_AND_TELEMETRY_BACKEND_REQUIREMENTS.md §3).
+  requireString(raw.end_reason, "end_reason", 40);
   requireNumber(raw.duration_s, "duration_s", { min: 0, int: true });
 
   const Completeness = requireEnum(
@@ -606,6 +599,7 @@ export const validateTrip = (raw: Record<string, any>) => {
   if (Distance) {
     optionalNumber(Distance.km, "distance.km", { min: 0 });
     optionalRatio(Distance.coverage_ratio, "distance.coverage_ratio");
+    optionalString(Distance.method, "distance.method", 60);
   }
 
   const Speed = optionalObject(raw.speed, "speed");
@@ -632,6 +626,12 @@ export const validateTrip = (raw: Record<string, any>) => {
     optionalNumber(Fuel.used_l, "fuel.used_l", { min: 0 });
     optionalNumber(Fuel.estimate_l, "fuel.estimate_l", { min: 0 });
     optionalRatio(Fuel.coverage_ratio, "fuel.coverage_ratio");
+    optionalString(Fuel.used_method, "fuel.used_method", 60);
+    optionalString(Fuel.type, "fuel.type", 40);
+    for (const Field of ["start_level_pct", "end_level_pct"]) {
+      optionalNumber(Fuel[Field], `fuel.${Field}`, { min: 0, max: 100 });
+    }
+    optionalBoolean(Fuel.refuel_detected, "fuel.refuel_detected");
   }
 
   const Quality = optionalObject(raw.data_quality, "data_quality");
@@ -679,9 +679,46 @@ export const validateTrip = (raw: Record<string, any>) => {
     optionalEnum(Odometer.end_source, "odometer.end_source", OdometerSources);
   }
 
-  optionalObject(raw.gps, "gps");
+  // Summary only: coordinates are uploaded through the route endpoints.
+  const Gps = optionalObject(raw.gps, "gps");
+  if (Gps) {
+    optionalBoolean(Gps.available, "gps.available");
+    optionalString(Gps.note, "gps.note", 500);
+    optionalString(Gps.source, "gps.source", 60);
+    for (const Field of ["point_count", "gap_count"]) {
+      optionalNumber(Gps[Field], `gps.${Field}`, { min: 0, int: true });
+    }
+  }
 
   return { tripId: TripId, startedAt: StartedAt, completeness: Completeness };
+};
+
+/** A boolean, or null/undefined (→ null, i.e. unknown). */
+const optionalBoolean = (value: unknown, field: string): boolean | null => {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "boolean") invalid(field, "must be a boolean");
+  return value as boolean;
+};
+
+/**
+ * §3: `odometer.start_km` (and its source) never changes after it was first
+ * saved with a value. A later version of the trip keeps the stored one.
+ */
+export const keepTripOdometerStart = (
+  stored: Record<string, any> | null | undefined,
+  incoming: Record<string, any>,
+) => {
+  const Start = stored?.odometer?.start_km;
+  if (Start === undefined || Start === null) return incoming;
+
+  return {
+    ...incoming,
+    odometer: {
+      ...(isPlainObject(incoming.odometer) ? incoming.odometer : {}),
+      start_km: Start,
+      start_source: stored!.odometer.start_source ?? null,
+    },
+  };
 };
 
 /* -------------------------------------------------------------------------- */

@@ -51,14 +51,18 @@ import {
   resolveIdempotencyKey,
   runIdempotent,
 } from "@Helpers/health-api.ts";
+import { fleetOf, guard } from "@Helpers/access-guard.ts";
+import { fleetSuggestions } from "@Helpers/fleet-assistant.ts";
 import { optionalAuth } from "@Helpers/auth.ts";
 import {
   assertConversationQuota,
   assertReadQuota,
   type AssistantAccess,
   authorizeVehicle,
+  isFleetKey,
   ownerFields,
   ownerScope,
+  personalScope,
 } from "@Helpers/assistant-access.ts";
 import {
   assistantConfig,
@@ -395,6 +399,7 @@ const claimRegenerate = async (ctx: Ctx) => {
       ]]);
       await next();
     },
+    guard(),
     optionalAuth({ required: () => assistantConfig().requireAuth }),
   ],
 })
@@ -418,7 +423,7 @@ export default class HealthAssistantController extends BaseController {
       return await runIdempotent(
         {
           vehicleKey: Access.vehicleKey,
-          scope: "assistant.conversation",
+          scope: personalScope(Access, "assistant.conversation"),
           key: Key,
           body: Raw,
         },
@@ -688,7 +693,7 @@ export default class HealthAssistantController extends BaseController {
       return await runIdempotent(
         {
           vehicleKey: Access.vehicleKey,
-          scope: "assistant.feedback",
+          scope: personalScope(Access, "assistant.feedback"),
           key: readIdempotencyKey(ctx),
           body: { ...Raw, messageId: MessageId },
         },
@@ -788,6 +793,16 @@ export default class HealthAssistantController extends BaseController {
           status: "completed",
         }).sort({ turn: -1, role: 1, createdAt: -1 });
         FollowUps = (Latest?.answer?.followUpQuestions ?? []).slice(0, 3);
+      }
+
+      if (isFleetKey(Access.vehicleKey)) {
+        return json(200, {
+          suggestions: fleetSuggestions(
+            Language,
+            fleetOf(ctx).permissions,
+            FollowUps,
+          ),
+        });
       }
 
       const Summary = await loadVehicleSummary(Access);

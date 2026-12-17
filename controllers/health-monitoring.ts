@@ -71,7 +71,13 @@ import {
   readJsonBody,
   reject,
 } from "@Helpers/health-api.ts";
-import { optionalAuth } from "@Helpers/auth.ts";
+import { callerOf, grantOf, guard } from "@Helpers/access-guard.ts";
+import { assertRecordedInTime, isLateUpload } from "@Helpers/member-rules.ts";
+import {
+  applyAlertState,
+  loadAlertStates,
+  saveAlertState,
+} from "@Helpers/alert-states.ts";
 import {
   type AssistantAccess,
   authorizeVehicle,
@@ -193,6 +199,37 @@ const requireIdempotencyKey = (ctx: any, expected: string | null) => {
  * Last-writer-wins upsert of a per-vehicle document. `isNewer` decides
  * whether the stored copy is replaced; older writes return it unchanged.
  */
+/**
+ * Preferences belong to an account and a vehicle (§4.2). The vehicle's owner
+ * keeps the plain key; a member's copy has its own, so the unique index per
+ * vehicle still holds.
+ */
+const preferenceKey = (ctx: any, access: AssistantAccess) =>
+  grantOf(ctx)?.full === false
+    ? `${access.vehicleKey}#${callerOf(ctx)!.account._id}`
+    : access.vehicleKey;
+
+const ownPreferences = (
+  preferences: Record<string, unknown> | null,
+  access: AssistantAccess,
+) => preferences && { ...preferences, vehicleId: access.vehicleKey };
+
+/**
+ * `read` and `acknowledgedAt` are stored per account; `resolvedAt` is shared
+ * and ignored from viewers (§4.2). Without an account nothing changes: all
+ * state stays on the alert.
+ */
+const mergeForCaller = async (ctx: any, doc: any, update: any) => {
+  const Caller = callerOf(ctx);
+  if (!Caller) return mergeState(doc, update);
+
+  const Changed = await saveAlertState(Caller, doc, update);
+  const Shared = grantOf(ctx)?.role === "viewer"
+    ? null
+    : mergeState(doc, { resolvedAt: update.resolvedAt } as any);
+  return Shared ?? (Changed ? { stateChangedAt: new Date() } : null);
+};
+
 const upsertLatest = async (
   model: any,
   access: AssistantAccess,
@@ -291,7 +328,7 @@ const serveImage = (doc: any) =>
       );
       await next();
     },
-    optionalAuth(),
+    guard(),
   ],
 })
 export default class HealthMonitoringController extends BaseController {
@@ -326,7 +363,12 @@ export default class HealthMonitoringController extends BaseController {
           .sort({ createdAt: -1 })
           .limit(Limit);
 
-        return Response.data(Docs.map(presentNotification) as any);
+        const States = await loadAlertStates(callerOf(ctx), Docs);
+        return Response.data(
+          Docs.map((doc: any) =>
+            presentNotification(applyAlertState(doc, States))
+          ) as any,
+        );
       },
     };
   }
@@ -346,6 +388,10 @@ export default class HealthMonitoringController extends BaseController {
         const Valid = validateLocalNotification(Raw);
         await assertBodyVehicle(Raw.vehicleId, Access);
         requireIdempotencyKey(ctx, `notification:${Valid.id}`);
+        assertRecordedInTime(ctx, new Date((Valid.doc as any).createdAt));
+        // After the assignment ended: the id only, no data (§10.10).
+        const present = (doc: any) =>
+          isLateUpload(ctx) ? { id: Valid.id } : presentNotification(doc);
 
         const Filter = {
           vehicleKey: Access.vehicleKey,
@@ -354,7 +400,7 @@ export default class HealthMonitoringController extends BaseController {
 
         // The same (vehicleId, id) is stored once: 200 with no change.
         const Existing = await HealthNotificationModel.findOne(Filter);
-        if (Existing) return Response.data(presentNotification(Existing));
+        if (Existing) return Response.data(present(Existing));
 
         await ensureVehicleProfile(Access);
 
@@ -364,17 +410,23 @@ export default class HealthMonitoringController extends BaseController {
             ...Valid.doc,
           } as any);
 
+          // `read` is the state of the person who sent it, not of the vehicle.
+          await saveAlertState(callerOf(ctx), Created, {
+            read: !!(Valid.doc as any).read,
+            acknowledgedAt: (Valid.doc as any).acknowledgedAt ?? null,
+          });
+
           audit("notification.created", {
             vehicleId: Access.vehicleKey,
             id: Valid.id,
             result: 201,
           });
 
-          return Response.statusCode(201).data(presentNotification(Created));
+          return Response.statusCode(201).data(present(Created));
         } catch (error) {
           if (!isDuplicateKeyError(error)) throw error;
           const Stored = await HealthNotificationModel.findOne(Filter);
-          return Response.data(presentNotification(Stored));
+          return Response.data(present(Stored));
         }
       },
     };
@@ -428,7 +480,7 @@ export default class HealthMonitoringController extends BaseController {
             continue;
           }
 
-          const Set = mergeState(Doc, Item.update);
+          const Set = await mergeForCaller(ctx, Doc, Item.update);
           if (Set) {
             await HealthNotificationModel.updateOne({ _id: Doc._id }, {
               $set: Set,
@@ -473,7 +525,7 @@ export default class HealthMonitoringController extends BaseController {
           return reject(404, "NOT_FOUND", "Notification not found.");
         }
 
-        const Set = mergeState(Existing, Update);
+        const Set = await mergeForCaller(ctx, Existing, Update);
         if (Set) {
           await HealthNotificationModel.updateOne({ _id: Existing._id }, {
             $set: Set,
@@ -487,8 +539,14 @@ export default class HealthMonitoringController extends BaseController {
           result: 200,
         });
 
+        const Shown = { ...Existing, ...(Set ?? {}) };
         return Response.data(
-          presentNotification({ ...Existing, ...(Set ?? {}) }),
+          presentNotification(
+            applyAlertState(
+              Shown,
+              await loadAlertStates(callerOf(ctx), [Shown]),
+            ),
+          ),
         );
       },
     };
@@ -506,10 +564,12 @@ export default class HealthMonitoringController extends BaseController {
         await assertRateLimit(ctx, Access.vehicleKey, "vm67", 10, Minute);
 
         const Doc = await NotificationPreferencesModel.findOne({
-          vehicleKey: Access.vehicleKey,
+          vehicleKey: preferenceKey(ctx, Access),
         });
 
-        return Response.data(presentPreferences(Doc) as any);
+        return Response.data(
+          ownPreferences(presentPreferences(Doc), Access) as any,
+        );
       },
     };
   }
@@ -530,7 +590,7 @@ export default class HealthMonitoringController extends BaseController {
         // the stored copy unchanged.
         const Stored = await upsertLatest(
           NotificationPreferencesModel,
-          Access,
+          { ...Access, vehicleKey: preferenceKey(ctx, Access) },
           (existing) =>
             new Date(existing.clientUpdatedAt).getTime() <=
               Valid.updatedAt.getTime(),
@@ -542,7 +602,9 @@ export default class HealthMonitoringController extends BaseController {
 
         audit("preferences.put", { vehicleId: Access.vehicleKey, result: 200 });
 
-        return Response.data(presentPreferences(Stored) as any);
+        return Response.data(
+          ownPreferences(presentPreferences(Stored), Access) as any,
+        );
       },
     };
   }

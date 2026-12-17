@@ -294,6 +294,8 @@ export interface VehicleContext {
   estimatedTokens: number;
   trimmedBlocks: string[];
   state: VehicleState;
+  /** Fleet assistant: names of vehicles the caller cannot reach now. */
+  hiddenNames?: string[];
 }
 
 interface SerializedSummary {

@@ -30,6 +30,7 @@ import {
   SensorReadingModel,
   VehicleProfileModel,
 } from "@Models/health.ts";
+import { guard } from "@Helpers/access-guard.ts";
 import {
   accountFilter,
   base64ToBytes,
@@ -93,7 +94,7 @@ const predictionEnabled = () =>
 
 @Controller("/health/", {
   name: "healthReports",
-  middlewares: [scopeVehicleAccount()],
+  middlewares: [guard(), scopeVehicleAccount()],
 })
 export default class HealthReportsController extends BaseController {
   @Post("/vehicles/:vehicleId/reports")
@@ -721,6 +722,8 @@ export default class HealthReportsController extends BaseController {
     };
   }
 
+  // Without an account this returned every user's records
+  // (AUTHENTICATION_AND_FLEET_MANAGEMENT §24 phase 0).
   @Get("/sync")
   public sync(_route: IRoute) {
     return {

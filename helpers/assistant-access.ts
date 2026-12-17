@@ -26,7 +26,10 @@ import {
 } from "@Helpers/assistant-config.ts";
 
 export interface AssistantAccess {
-  /** `vehicle:<serverId>` — the wire `vehicleId` and the storage key. */
+  /**
+   * `vehicle:<serverId>`, or `fleet:<id>` for the fleet assistant — the wire
+   * `vehicleId` and the storage key.
+   */
   vehicleKey: string;
   account?: ObjectId;
   /** Quota identity: the account, or the vehicle for anonymous callers. */
@@ -48,16 +51,29 @@ const DayMs = 24 * 60 * MinuteMs;
  * Resolve `{vehicleId}` and verify ownership (R-AUTH-2).
  *
  * Only registered vehicles (`vehicle:<serverId>`) are addressable; local
- * identities are never sent by the app (§2). A vehicle or health profile
- * owned by an account is reachable only by that account (403 otherwise);
- * unowned vehicles stay reachable, matching the rest of the health API while
- * the app has no login.
+ * identities are never sent by the app (§2). The access decision itself is
+ * made by the shared guard (AUTHENTICATION_AND_FLEET_MANAGEMENT §10.7), which
+ * answers 404 for a vehicle the caller cannot reach.
  */
 export const authorizeVehicle = async (
   ctx: any,
   language: AssistantLanguage = "ar",
 ): Promise<AssistantAccess> => {
-  const Resolved = await resolveVehicle(ctx).catch(() => null);
+  // Ownership, membership and permission were checked by `guard()`.
+  const Fleet = ctx?.router?.state?.fleet ?? ctx?.state?.fleet;
+  if (Fleet) {
+    const Caller: ObjectId = Fleet.caller.account._id;
+    const Key = fleetKey(Fleet.fleet._id);
+    return {
+      vehicleKey: Key,
+      account: Caller,
+      ownerKey: ownerKeyFor(Key, Caller),
+      vehicle: { make: null, model: null, year: null, vin: null },
+    };
+  }
+
+  const Grant = ctx?.router?.state?.grant ?? ctx?.state?.grant;
+  const Resolved = Grant ? await resolveVehicle(ctx).catch(() => null) : null;
 
   if (!Resolved || !Resolved.key.startsWith("vehicle:")) {
     return reject(
@@ -69,14 +85,6 @@ export const authorizeVehicle = async (
 
   const Facts = await loadVehicleFacts(Resolved.key);
   const Account = getAccountId(ctx);
-  const Owners = Facts.owners;
-
-  if (
-    Owners.length &&
-    (!Account || Owners.some((owner) => owner !== String(Account)))
-  ) {
-    return reject(403, "FORBIDDEN", assistantText("FORBIDDEN", language));
-  }
 
   return {
     vehicleKey: Resolved.key,
@@ -85,6 +93,17 @@ export const authorizeVehicle = async (
     vehicle: Facts.vehicle,
   };
 };
+
+const FleetPrefix = "fleet:";
+export const fleetKey = (id: ObjectId) => `${FleetPrefix}${id.toHexString()}`;
+export const isFleetKey = (key: string) => key.startsWith(FleetPrefix);
+
+/**
+ * Several people share a vehicle or a fleet: one person's idempotency key
+ * must never return another person's conversation.
+ */
+export const personalScope = (access: AssistantAccess, scope: string) =>
+  access.account ? `${scope}:${access.ownerKey}` : scope;
 
 export const ownerKeyFor = (vehicleKey: string, account?: ObjectId | null) =>
   account ? `account:${account.toHexString()}` : vehicleKey;
@@ -195,6 +214,18 @@ export const assertMessageQuota = async (
       10 * MinuteMs,
     ],
   ];
+  if (isFleetKey(access.vehicleKey)) {
+    // AUTHENTICATION_AND_FLEET_MANAGEMENT §16.3: one limit for all fleets.
+    Checks.push([
+      {
+        ownerKey: access.ownerKey,
+        vehicleKey: /^fleet:/,
+        createdAt: { $gte: new Date(Now - DayMs) },
+      },
+      Limits.fleetMessagesPerDay,
+      DayMs,
+    ]);
+  }
 
   for (const [Filter, Limit, WindowMs] of Checks) {
     if (await AssistantRequestModel.countDocuments(Filter) >= Limit) {

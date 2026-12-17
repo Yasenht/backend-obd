@@ -28,13 +28,15 @@ import {
   sanitizeModelText,
   truncate,
 } from "@Helpers/assistant-config.ts";
-import { accessForStored } from "@Helpers/assistant-access.ts";
+import { accessForStored, isFleetKey } from "@Helpers/assistant-access.ts";
+import { buildFleetAssistantContext } from "@Helpers/fleet-assistant.ts";
 import {
   buildVehicleContext,
   type VehicleContext,
 } from "@Helpers/assistant-context.ts";
 import {
   InvalidModelOutput,
+  namesVehicle,
   normalizeAssistantOutput,
 } from "@Helpers/assistant-output.ts";
 import {
@@ -429,21 +431,28 @@ const executeRun = async (
     /* ---- retrieving_context ------------------------------------------ */
 
     await setStage("retrieving_context");
-    const Access = await accessForStored(vehicleKey, Request.account ?? null);
-
     const LiveData = Input.liveData ?? { available: false, reason: null };
     const LiveCurrent = Request.kind === "message" ||
       (LiveData.available &&
         Date.now() - new Date(LiveData.capturedAt).getTime() < 2 * 60_000);
 
     try {
-      Context = await buildVehicleContext(Access, {
-        message: UserMessage.content,
-        language: Language,
-        context: Input.context,
-        liveData: LiveData,
-        liveCurrent: LiveCurrent,
-      });
+      Context = isFleetKey(vehicleKey)
+        ? await buildFleetAssistantContext(
+          vehicleKey,
+          Request.account ?? null,
+          { message: UserMessage.content, language: Language },
+        )
+        : await buildVehicleContext(
+          await accessForStored(vehicleKey, Request.account ?? null),
+          {
+            message: UserMessage.content,
+            language: Language,
+            context: Input.context,
+            liveData: LiveData,
+            liveCurrent: LiveCurrent,
+          },
+        );
     } catch (error) {
       console.error(
         JSON.stringify({
@@ -462,11 +471,17 @@ const executeRun = async (
     /* ---- analyzing ---------------------------------------------------- */
 
     await setStage("analyzing");
-    const Summary = await refreshSummary(Conversation, UserMessage.turn);
-    const Turns = await loadRecentTurns(
+    let Summary = await refreshSummary(Conversation, UserMessage.turn);
+    let Turns = await loadRecentTurns(
       Request.conversationId,
       UserMessage.turn,
     );
+    // Earlier turns about vehicles the caller can no longer reach stay out.
+    const Hidden = Context.hiddenNames;
+    if (Hidden?.length) {
+      Turns = Turns.filter((turn) => !namesVehicle(turn.text, Hidden));
+      if (namesVehicle(JSON.stringify(Summary ?? ""), Hidden)) Summary = null;
+    }
     const Prompt = buildAssistantPrompt({
       context: Context,
       question: UserMessage.content,
