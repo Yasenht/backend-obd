@@ -20,6 +20,7 @@ export interface NotificationInput {
   body: string;
   dedupeKey: string;
   link: { kind: string; ref: string } | null;
+  conditionKey?: string | null;
 }
 
 /** @returns the stored notification, or null when deduplicated/limited. */
@@ -54,6 +55,7 @@ export const createNotification = async (input: NotificationInput) => {
       dedupeKey: input.dedupeKey,
       origin: "backend",
       link: input.link,
+      ...(input.conditionKey ? { conditionKey: input.conditionKey } : {}),
     });
   } catch (error) {
     if (isDuplicateKeyError(error)) return null;

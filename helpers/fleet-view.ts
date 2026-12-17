@@ -17,6 +17,7 @@ import {
 import { effectivePermissions } from "@Helpers/permissions.ts";
 import { type RecordStatus, recordStatuses } from "@Helpers/fleet-status.ts";
 import { memberVehicleIds } from "@Helpers/fleet-service.ts";
+import { type LiveState, loadLiveStates } from "@Helpers/fleet-live.ts";
 
 const iso = (value: unknown) =>
   value ? new Date(value as any).toISOString() : null;
@@ -65,6 +66,7 @@ export interface FleetCard {
   link: any;
   vehicle: any;
   status: RecordStatus;
+  live: LiveState | null;
   drivers: Array<{ memberId: string; displayName: string }>;
 }
 
@@ -108,9 +110,10 @@ export const loadCards = async (
   const Vehicles: any[] = await VehicleModel.collection.find(
     { _id: { $in: Ids } } as any,
   ).toArray();
-  const [Statuses, Drivers] = await Promise.all([
+  const [Statuses, Drivers, Live] = await Promise.all([
     recordStatuses(Vehicles),
     currentDrivers(Ids),
+    loadLiveStates(context.fleet._id, Ids),
   ]);
   const ById = new Map(
     Vehicles.map((vehicle) => [vehicle._id.toHexString(), vehicle]),
@@ -125,6 +128,7 @@ export const loadCards = async (
       link,
       vehicle: Vehicle,
       status: Statuses.get(Id)!,
+      live: Live.get(Id) ?? null,
       // A driver sees only themselves (§11.2).
       drivers: context.role === "driver"
         ? All.filter((item) =>
@@ -135,8 +139,35 @@ export const loadCards = async (
   });
 };
 
+/**
+ * The newer of the last scan and the last sample (§11.4). A sample has only a
+ * count: with faults and no known severity, "critical" is unknown, not zero.
+ */
+const faultsOf = (status: RecordStatus, live: LiveState | null) => {
+  const Sample = live?.activeFaults;
+  if (
+    !Sample ||
+    (status.faultsAt && new Date(Sample.at) <= new Date(status.faultsAt))
+  ) {
+    return { active: status.activeFaults, critical: status.criticalFaults };
+  }
+  return {
+    active: Sample.value,
+    critical: Sample.value === 0
+      ? 0
+      // A known critical fault stays critical; the same faults as in the
+      // scan keep their known severity.
+      : (status.criticalFaults ?? 0) > 0 ||
+          Sample.value === status.activeFaults
+      ? status.criticalFaults
+      : null,
+  };
+};
+
 export const presentCard = (context: FleetContext, card: FleetCard) => {
-  const { link: Link, vehicle: Vehicle, status: Status } = card;
+  const { link: Link, vehicle: Vehicle, status: Status, live: Live } = card;
+  const Faults = faultsOf(Status, Live);
+  const Place = Live?.location;
   const may = (code: any) => context.permissions.has(code);
 
   return {
@@ -158,18 +189,27 @@ export const presentCard = (context: FleetContext, card: FleetCard) => {
     operationalStatus: Link.operationalStatus,
     obdDeviceId: null,
     odometerKm: Status.odometerKm,
-    fuelPercent: null as number | null,
+    fuelPercent: may("fuel.view") ? Live?.fuelPercent ?? null : null,
     healthScore: may("health.history") ? Status.healthScore : null,
     healthAt: may("health.history") ? iso(Status.healthAt) : null,
     // The counts decide the card's state, so every member sees them.
-    activeFaults: Status.activeFaults,
-    criticalFaults: Status.criticalFaults,
+    activeFaults: Faults.active,
+    criticalFaults: Faults.critical,
     overdueMaintenance: Status.overdueMaintenance,
     dueMaintenance: Status.dueMaintenance,
     nextMaintenance: may("maintenance.view") ? Status.nextMaintenance : null,
-    motion: "unknown" as "moving" | "stationary" | "unknown",
-    lastDataAt: null as string | null,
-    location: null as Record<string, unknown> | null,
+    motion: Live?.motion ?? "unknown",
+    lastDataAt: iso(Live?.lastDataAt),
+    // Needs `routes.view`, whoever asks (§15.5).
+    location: Place && may("routes.view")
+      ? {
+        lat: Place.lat,
+        lng: Place.lng,
+        at: iso(Place.at),
+        speedKmh: Live?.speedKmh ?? null,
+        heading: Place.heading,
+      }
+      : null,
   };
 };
 

@@ -39,7 +39,8 @@ import {
   TripModel,
   TripRoutePartModel,
 } from "@Models/health-extended.ts";
-import { guard } from "@Helpers/access-guard.ts";
+import { grantOf, guard } from "@Helpers/access-guard.ts";
+import { notifyTripCompleted } from "@Jobs/fleet-alerts.service.ts";
 import {
   assertRecordedInTime,
   isFull,
@@ -456,6 +457,18 @@ export default class HealthSyncController extends BaseController {
               if (Existing?.deletedAt) return tripDeleted(Valid.tripId);
 
               await upsert();
+            }
+
+            // Fleet vehicles only; the alert never delays or fails the trip.
+            const Registered = grantOf(ctx)?.vehicle;
+            if (!Existing && Registered) {
+              const Km = Raw.distance?.km;
+              await notifyTripCompleted(
+                Registered,
+                Vehicle.key,
+                Valid.tripId,
+                typeof Km === "number" ? Km : null,
+              ).catch(() => null);
             }
 
             return {

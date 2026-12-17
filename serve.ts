@@ -4,6 +4,7 @@ import { getMemoryUsageDetails, Loader } from "@Core/common/mod.ts";
 import { createAppServer } from "@Core/server.ts";
 import { assertAuthConfiguration } from "@Helpers/auth.ts";
 import { assertRoutesGuarded } from "@Helpers/access-guard.ts";
+import { startFleetChecks } from "@Jobs/fleet-alerts.service.ts";
 
 if (import.meta.main) {
   console.time("Server Startup Time:");
@@ -18,10 +19,12 @@ if (import.meta.main) {
   const { start, end } = createAppServer();
 
   await start();
+  const stopFleetChecks = startFleetChecks();
 
   (["SIGINT", "SIGBREAK", "SIGTERM"] satisfies Deno.Signal[]).map((_) => {
     try {
       Deno.addSignalListener(_, async () => {
+        stopFleetChecks();
         await end();
         Deno.exit();
       });

@@ -15,7 +15,13 @@ import { RouteRules } from "@Helpers/route-rules.ts";
 import { releaseQuarantine } from "@Helpers/vehicle-claims.ts";
 import { VehicleModel } from "@Models/vehicle.ts";
 import { DiagnosticScanModel } from "@Models/health.ts";
-import { TripModel } from "@Models/health-extended.ts";
+import { HealthNotificationModel, TripModel } from "@Models/health-extended.ts";
+import { FleetLocationModel, FleetSnapshotModel } from "@Models/fleet-live.ts";
+import {
+  checkMaintenance,
+  checkSilentVehicles,
+  runFleetChecks,
+} from "@Jobs/fleet-alerts.service.ts";
 import {
   AssignmentModel,
   FleetAuditModel,
@@ -1765,18 +1771,185 @@ Deno.test({
         expect([Read.status, Read.data.read]).toEqual([200, true]);
 
         const seen = async (who: string) =>
-          (await as(who, "GET", `${carPath(0)}/notifications`)).data[0].read;
+          (await as(who, "GET", `${carPath(0)}/notifications`)).data
+            .find((item: any) => item.id === "n-1").read;
         expect(await seen("driver.omar")).toBe(true);
         expect(await seen("boss")).toBe(false);
         const Fleet_ = (await as("boss", "GET", fleetPath("/alerts?limit=100")))
           .data;
-        expect(Fleet_.totalCount).toBe(1);
-        expect(Fleet_.results[0]).toMatchObject({
+        const Shown = Fleet_.results.filter((item: any) =>
+          item.type === "criticalFault"
+        );
+        expect(Shown.length).toBe(1);
+        expect(Shown[0]).toMatchObject({
           id: "n-1",
           vehicleId: Cars[0]._id,
           vehicleName: "Van 1",
           read: false,
         });
+      });
+
+      await t.step("live data: merge, clocks and masking (§15)", async () => {
+        const path = fleetPath(`/vehicles/${Cars[0]._id}/telemetry`);
+        let Clock = Date.now() - 600_000; // the phone is 10 minutes slow
+        const sample = (extra: Record<string, unknown> = {}) => {
+          Clock += 1000;
+          return {
+            sampleId: `${Cars[0]._id}:${Clock}`,
+            at: new Date(Clock).toISOString(),
+            motion: "moving",
+            locationSharing: true,
+            ...extra,
+          };
+        };
+        const send = (who: string, body: unknown) =>
+          as(who, "POST", path, body);
+        const card = async (who: string) =>
+          (await as(who, "GET", fleetPath(`/vehicles/${Cars[0]._id}`))).data;
+
+        const First = sample({
+          speedKmh: 42,
+          fuelPercent: 46,
+          coolantC: 9000, // outside its range: dropped, the rest is kept
+          location: {
+            lat: 32.8872,
+            lng: 13.1913,
+            at: new Date(Clock - 1000).toISOString(),
+            heading: 180,
+          },
+        });
+        expect((await send("driver.omar", First)).body)
+          .toEqual({ status: true, data: null });
+        const Boss = await card("boss");
+        expect(Boss).toMatchObject({
+          motion: "moving",
+          fuelPercent: 46,
+          location: { lat: 32.8872, lng: 13.1913, speedKmh: 42, heading: 180 },
+          criticalFaults: 1,
+        });
+        // Arrival time counts, and the location's time is corrected.
+        for (const Time of [Boss.lastDataAt, Boss.location.at]) {
+          expect(Math.abs(Date.now() - Date.parse(Time))).toBeLessThan(15_000);
+        }
+        // Omar has neither `fuel.view` nor `routes.view`; nor has Huda.
+        for (const Who of ["driver.omar", "huda", "viewer.1"]) {
+          expect(await card(Who)).toMatchObject({
+            motion: "moving",
+            fuelPercent: null,
+            location: null,
+          });
+        }
+
+        // A missing value keeps the old one; a repeat or an older sample of
+        // the same phone changes nothing.
+        const Second = sample({ motion: "stationary" });
+        await send("driver.omar", Second);
+        expect(await card("boss"))
+          .toMatchObject({ motion: "stationary", fuelPercent: 46 });
+        expect((await send("driver.omar", First)).status).toBe(200);
+        expect(
+          (await send("driver.omar", { ...Second, motion: "moving" })).status,
+        )
+          .toBe(200);
+        expect((await card("boss")).motion).toBe("stationary");
+
+        const Overview = (await as("boss", "GET", fleetPath("/overview"))).data;
+        expect(Overview).toMatchObject({
+          connectedVehicles: 1,
+          stationaryVehicles: 1,
+          movingVehicles: 0,
+        });
+
+        // Consent withdrawn: the stored location is deleted at once.
+        await send("driver.omar", sample({ locationSharing: false }));
+        expect((await card("boss")).location).toBe(null);
+        expect(await FleetLocationModel.countDocuments({})).toBe(0);
+        await send(
+          "driver.omar",
+          sample({
+            locationSharing: false,
+            location: { lat: 1, lng: 1, at: new Date().toISOString() },
+          }),
+        );
+        expect(await FleetLocationModel.countDocuments({})).toBe(0);
+
+        const refused = async (who: string, body: unknown) => {
+          const Answer = await send(who, body);
+          return [Answer.status, Answer.code];
+        };
+        expect(
+          await refused("driver.omar", {
+            ...sample(),
+            sampleId: `${Cars[1]._id}:1`,
+          }),
+        )
+          .toEqual([422, "INVALID_SAMPLE"]);
+        expect(await refused("driver.omar", { ...sample(), speedKmh: "fast" }))
+          .toEqual([422, "INVALID_SAMPLE"]);
+        expect(await refused("viewer.1", sample())).toEqual([403, "FORBIDDEN"]);
+        expect(await refused("driver.sami", sample()))
+          .toEqual([404, "VEHICLE_NOT_FOUND"]);
+        // One document per car, however many samples arrive.
+        expect(await FleetSnapshotModel.countDocuments({})).toBe(1);
+
+        // The location survives in no other place.
+        const Log = JSON.stringify([
+          await FleetSnapshotModel.collection.find({}).toArray(),
+          await HealthNotificationModel.collection.find({}).toArray(),
+          await SecurityEventModel.collection.find({}).toArray(),
+        ]);
+        expect(Log).not.toContain("32.8872");
+      });
+
+      await t.step("server alerts: once per event (§14)", async () => {
+        const alerts = async (type: string) =>
+          (await as("boss", "GET", fleetPath("/alerts"))).data.results
+            .filter((item: any) => item.type === type);
+        // Trips of fleet cars; private ones from before are in the same list
+        // of events only because they were uploaded after joining.
+        expect((await alerts("tripCompleted")).length).toBeGreaterThan(0);
+
+        await HealthNotificationModel.collection.deleteMany({});
+        // Van 1 is 200 km before its oil change.
+        expect(await checkMaintenance()).toBe(1);
+        expect(await checkMaintenance()).toBe(0);
+        const In = (days: number) => new Date(Date.now() + days * 86400_000);
+        expect(await checkMaintenance(In(6))).toBe(0);
+        expect((await alerts("maintenanceUpcoming"))[0]).toMatchObject({
+          severity: "low",
+          link: { kind: "maintenance", ref: "oil" },
+        });
+
+        // Silent while moving: one alert, resolved when data returns.
+        await FleetSnapshotModel.collection.updateMany({}, {
+          $set: {
+            motion: "moving",
+            lastDataAt: new Date(Date.now() - 11 * 60_000),
+          },
+        });
+        expect(await checkSilentVehicles()).toBe(1);
+        expect(await checkSilentVehicles()).toBe(0);
+        expect((await alerts("vehicleCommunicationLost"))[0].resolvedAt)
+          .toBeUndefined();
+        const Time = Date.now();
+        await as(
+          "driver.omar",
+          "POST",
+          fleetPath(`/vehicles/${Cars[0]._id}/telemetry`),
+          {
+            sampleId: `${Cars[0]._id}:${Time}`,
+            at: new Date(Time).toISOString(),
+            motion: "stationary",
+            locationSharing: false,
+          },
+        );
+        expect((await alerts("vehicleCommunicationLost"))[0].resolvedAt)
+          .toBeDefined();
+
+        // Two servers at once: the schedule runs each check once.
+        await HealthNotificationModel.collection.deleteMany({});
+        await Promise.all([runFleetChecks(), runFleetChecks()]);
+        expect((await alerts("maintenanceUpcoming")).length).toBe(1);
       });
 
       await t.step("late uploads of an ended assignment (§10.10)", async () => {
@@ -1903,7 +2076,7 @@ Deno.test({
         const Routes = (await allRoutes()).filter((route) =>
           RouteRules[route.name]?.kind === "fleet"
         );
-        expect(Routes.length).toBe(20);
+        expect(Routes.length).toBe(21);
 
         for (const Route of Routes) {
           const Body = ["GET", "DELETE"].includes(Route.method)

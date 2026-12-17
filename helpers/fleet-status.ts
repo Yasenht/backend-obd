@@ -59,7 +59,10 @@ export interface RecordStatus {
   healthAt: Date | null;
 }
 
-const PlanTitles: Record<string, string> = {
+/** Title of a finished trip, shown with the fleet's alerts. */
+export const TripAlertTitle = "انتهت رحلة";
+
+export const PlanTitles: Record<string, string> = {
   engineOil: "زيت المحرك",
   oilFilter: "فلتر الزيت",
   airFilter: "فلتر الهواء",

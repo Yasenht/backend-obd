@@ -1,6 +1,6 @@
 // deno-lint-ignore-file no-explicit-any
 /**
- * FL1–FL20 and FL23 of
+ * FL1–FL21 and FL23 of
  * AUTHENTICATION_AND_FLEET_MANAGEMENT_BACKEND_REQUIREMENTS.md §12.
  *
  * The guard has already checked the session, the membership and the route's
@@ -106,6 +106,12 @@ import {
   presentFleet,
   presentMembers,
 } from "@Helpers/fleet-view.ts";
+import {
+  forgetLiveData,
+  readSample,
+  storeSample,
+} from "@Helpers/fleet-live.ts";
+import { resolveContactLost } from "@Jobs/fleet-alerts.service.ts";
 import { isDuplicateKeyError } from "@Helpers/health.ts";
 import { parseIsoTimestamp } from "@Helpers/health-api.ts";
 import { presentNotification } from "@Helpers/notifications.ts";
@@ -121,6 +127,8 @@ const TemporaryPasswordMs = 72 * 60 * 60 * 1000;
 /** §12.15: 3 years and 2 days. */
 const MaxAssignmentMs = (3 * 365 + 2) * DayMs;
 const MaxReportDays = 400;
+/** After such a pause an open "contact lost" alert may exist (§14.2). */
+const SilenceMs = 10 * 60 * 1000;
 const AlertDays = 30;
 /** §13.1: an older score does not count in the average. */
 const ScoreDays = 30;
@@ -647,6 +655,7 @@ export default class FleetsController extends BaseController {
           caller.account._id,
           session,
         );
+        await forgetLiveData(Link.vehicleId, session);
         await MembershipModel.collection.updateMany(
           { fleetId: fleet._id, vehicleIds: Link.vehicleId } as any,
           { $pull: { vehicleIds: Link.vehicleId } } as any,
@@ -659,6 +668,34 @@ export default class FleetsController extends BaseController {
           targetName: Name,
         }, session);
       });
+      return ok(null);
+    });
+  }
+
+  /* ---- FL21 telemetry (§15) -------------------------------------------- */
+
+  @Post("/:fleetId/vehicles/:vehicleId/telemetry")
+  public telemetry(_route: IRoute) {
+    return answer(async (ctx) => {
+      const Context = fleetOf(ctx);
+      const { fleet, caller, role } = Context;
+      const RawId = String(ctx.router.params.vehicleId ?? "").slice(0, 80);
+      await enforceTraffic("telemetry", `${caller.account._id}:${RawId}`);
+      if (role === "viewer") throw problem(403, "FORBIDDEN");
+
+      const Link = await findLink(Context, RawId);
+      const Sample = readSample(await readBody(ctx), Link.vehicleId);
+      const Stored = await storeSample({
+        vehicleId: Link.vehicleId,
+        fleetId: fleet._id,
+        sessionId: caller.session._id,
+      }, Sample);
+
+      if (Stored && Stored.silentMs >= SilenceMs) {
+        await resolveContactLost(
+          await VehicleModel.collection.findOne({ _id: Link.vehicleId }),
+        );
+      }
       return ok(null);
     });
   }

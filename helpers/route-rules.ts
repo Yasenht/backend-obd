@@ -242,6 +242,7 @@ export const RouteRules: Record<string, RouteRule> = {
   "fleets.addVehicle": fleet("fleet.vehicles.manage", "vehicle.add"),
   "fleets.updateVehicle": fleet("fleet.vehicles.manage", "vehicle.update"),
   "fleets.removeVehicle": fleet("fleet.vehicles.manage", "vehicle.remove"),
+  "fleets.telemetry": fleet("live.view"),
   "fleets.listMembers": fleet({
     any: ["fleet.users.manage", "fleet.assignments.manage"],
   }),

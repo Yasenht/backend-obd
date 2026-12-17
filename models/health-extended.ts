@@ -476,6 +476,9 @@ export const NotificationTypes = [
   "vehicleCommunicationLost",
   "healthScoreDropped",
   "baselineDeviation",
+  // Server only, for fleet vehicles (AUTHENTICATION_AND_FLEET_MANAGEMENT
+  // §14.2).
+  "tripCompleted",
 ] as const;
 
 export const NotificationSeverities = [
