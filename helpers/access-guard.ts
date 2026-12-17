@@ -15,6 +15,7 @@ import {
 } from "@Models/health.ts";
 import { authenticate, recordEvent, type SignedIn } from "@Helpers/auth.ts";
 import {
+  meets,
   type Need,
   requireVehicle,
   type VehicleGrant,
@@ -56,12 +57,7 @@ const Records = {
 } as const;
 
 const holds = (context: FleetContext, need: Need | undefined) =>
-  !need || context.isOwner ||
-  (need === "owner"
-    ? false
-    : typeof need === "string"
-    ? context.permissions.has(need)
-    : need.any.some((code) => context.permissions.has(code)));
+  !need || context.isOwner || meets(context.permissions, need);
 
 const stateOf = (ctx: any) => ctx?.router?.state ?? ctx?.state ?? {};
 

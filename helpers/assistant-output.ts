@@ -26,6 +26,7 @@ import {
   SessionIdPattern,
   truncate,
 } from "@Helpers/assistant-config.ts";
+import { isFleetKey } from "@Helpers/assistant-access.ts";
 import { type Evidence, InfoKinds } from "@Helpers/assistant-retrieval.ts";
 import type { VehicleContext } from "@Helpers/assistant-context.ts";
 
@@ -177,6 +178,37 @@ export const mentionsForeignVehicle = (value: string, vehicleKey: string) => {
     return Lower !== Own && Lower !== OwnPublic;
   });
 };
+
+/** True when a text names one of these vehicles as a whole word. */
+export const namesVehicle = (
+  value: string,
+  names: readonly string[] | undefined,
+) => {
+  const Text = value.toLowerCase();
+  const isWord = (char: string | undefined) =>
+    !!char && /[\p{L}\p{N}]/u.test(char);
+
+  return (names ?? []).some((name) => {
+    const Name = name.toLowerCase();
+    for (
+      let at = Text.indexOf(Name);
+      at >= 0;
+      at = Text.indexOf(Name, at + 1)
+    ) {
+      // "Van 1" is not "Van 12".
+      if (!isWord(Text[at - 1]) && !isWord(Text[at + Name.length])) return true;
+    }
+    return false;
+  });
+};
+
+/** Every text of the model's output, one per line. */
+const allTexts = (value: unknown): string =>
+  typeof value === "string"
+    ? value
+    : value && typeof value === "object"
+    ? Object.values(value).map(allTexts).join("\n")
+    : "";
 
 /** Strip a citation key of brackets/quotes the model may add. */
 const citationKey = (value: unknown) =>
@@ -405,6 +437,12 @@ export const normalizeAssistantOutput = (
     throw new InvalidModelOutput("output references another vehicle");
   }
 
+  if (namesVehicle(allTexts(Output), context.hiddenNames)) {
+    throw new InvalidModelOutput("output names a vehicle outside the list");
+  }
+
+  const ForFleet = isFleetKey(context.vehicleKey);
+
   /* ---- citations → evidence ------------------------------------------- */
 
   const Cited = new Map<string, Evidence>();
@@ -493,8 +531,9 @@ export const normalizeAssistantOutput = (
     ? Output.dataSufficiency
     : "insufficient";
 
+  // A fleet's vehicle line carries its state and dates, not only its profile.
   const VehicleEvidence = Sources.filter((item) =>
-    item.type !== "vehicle_profile"
+    ForFleet || item.type !== "vehicle_profile"
   );
   if (
     !VehicleEvidence.length &&
@@ -531,8 +570,9 @@ export const normalizeAssistantOutput = (
     200,
   );
 
+  // Actions open screens of one vehicle; a fleet has none.
   const { actions: Actions, rejected: RejectedActions } = validateActions(
-    Output.suggestedActions,
+    ForFleet ? [] : Output.suggestedActions,
     context,
     Caps?.actions,
   );

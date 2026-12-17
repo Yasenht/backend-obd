@@ -67,6 +67,7 @@ const Own: RouteRule = { kind: "own" };
 const Optional: RouteRule = { kind: "optional" };
 const Account: RouteRule = { kind: "account" };
 const Assistant = vehicle("assistant.use", { personal: true });
+const FleetAssistant = fleet({ all: ["assistant.use", "fleet.stats.view"] });
 
 export const RouteRules: Record<string, RouteRule> = {
   // Account routes check their own tokens.
@@ -280,4 +281,20 @@ export const RouteRules: Record<string, RouteRule> = {
   "healthAssistant.suggestions": Assistant,
   "healthAssistant.requestStatus": Assistant,
   "healthAssistant.cancelRequest": Assistant,
+
+  // The same assistant about a whole fleet (FL22, §16)
+  "fleetAssistant.createConversation": FleetAssistant,
+  "fleetAssistant.listConversations": FleetAssistant,
+  "fleetAssistant.getConversation": FleetAssistant,
+  "fleetAssistant.renameConversation": FleetAssistant,
+  "fleetAssistant.deleteConversation": FleetAssistant,
+  "fleetAssistant.listMessages": FleetAssistant,
+  "fleetAssistant.sendMessage": FleetAssistant,
+  "fleetAssistant.streamMessage": FleetAssistant,
+  "fleetAssistant.regenerate": FleetAssistant,
+  "fleetAssistant.regenerateStream": FleetAssistant,
+  "fleetAssistant.feedback": FleetAssistant,
+  "fleetAssistant.suggestions": FleetAssistant,
+  "fleetAssistant.requestStatus": FleetAssistant,
+  "fleetAssistant.cancelRequest": FleetAssistant,
 };

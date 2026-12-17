@@ -54,6 +54,7 @@ export const assistantConfig = () => ({
       "ASSISTANT_VEHICLE_MESSAGES_PER_10MIN",
       20,
     ),
+    fleetMessagesPerDay: numberEnv("ASSISTANT_FLEET_MESSAGES_PER_DAY", 30),
     conversationsPerDay: numberEnv("ASSISTANT_CONVERSATIONS_PER_DAY", 50),
     readsPerMinute: numberEnv("ASSISTANT_READS_PER_MINUTE", 120),
   },

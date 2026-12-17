@@ -13,7 +13,8 @@
     "health-sync.ts",
     "health-routes.ts",
     "health-monitoring.ts",
-    "health-assistant.ts"
+    "health-assistant.ts",
+    "fleet-assistant.ts"
   ],
   "sequence.development": [],
   "sequence.test": [],

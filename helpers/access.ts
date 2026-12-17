@@ -20,8 +20,21 @@ import {
   type TimeWindow,
 } from "@Helpers/fleet-access.ts";
 
-/** A permission, any of several, or the vehicle's owner only. */
-export type Need = Permission | "owner" | { any: Permission[] };
+/** A permission, any or all of several, or the owner only. */
+export type Need =
+  | Permission
+  | "owner"
+  | { any: Permission[] }
+  | { all: Permission[] };
+
+/** Do these permissions meet the need? "owner" is never met by permissions. */
+export const meets = (permissions: ReadonlySet<string>, need: Need) => {
+  if (need === "owner") return false;
+  if (typeof need === "string") return permissions.has(need);
+  return "any" in need
+    ? need.any.some((code) => permissions.has(code))
+    : need.all.every((code) => permissions.has(code));
+};
 
 export interface VehicleGrant {
   /** The key health records are stored under, as the caller addressed it. */
@@ -49,12 +62,7 @@ export const can = (grant: VehicleGrant, permission: Permission) =>
   grant.full || grant.permissions.has(permission);
 
 export const satisfies = (grant: VehicleGrant, need: Need) =>
-  grant.full ||
-  (need === "owner"
-    ? false
-    : typeof need === "string"
-    ? grant.permissions.has(need)
-    : need.any.some((code) => grant.permissions.has(code)));
+  grant.full || meets(grant.permissions, need);
 
 /**
  * Both ids of one car, `vehicle:<_id>` and `vehicle:veh_…`, lead to the same

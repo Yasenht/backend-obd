@@ -26,7 +26,10 @@ import {
 } from "@Helpers/assistant-config.ts";
 
 export interface AssistantAccess {
-  /** `vehicle:<serverId>` — the wire `vehicleId` and the storage key. */
+  /**
+   * `vehicle:<serverId>`, or `fleet:<id>` for the fleet assistant — the wire
+   * `vehicleId` and the storage key.
+   */
   vehicleKey: string;
   account?: ObjectId;
   /** Quota identity: the account, or the vehicle for anonymous callers. */
@@ -57,6 +60,18 @@ export const authorizeVehicle = async (
   language: AssistantLanguage = "ar",
 ): Promise<AssistantAccess> => {
   // Ownership, membership and permission were checked by `guard()`.
+  const Fleet = ctx?.router?.state?.fleet ?? ctx?.state?.fleet;
+  if (Fleet) {
+    const Caller: ObjectId = Fleet.caller.account._id;
+    const Key = fleetKey(Fleet.fleet._id);
+    return {
+      vehicleKey: Key,
+      account: Caller,
+      ownerKey: ownerKeyFor(Key, Caller),
+      vehicle: { make: null, model: null, year: null, vin: null },
+    };
+  }
+
   const Grant = ctx?.router?.state?.grant ?? ctx?.state?.grant;
   const Resolved = Grant ? await resolveVehicle(ctx).catch(() => null) : null;
 
@@ -78,6 +93,17 @@ export const authorizeVehicle = async (
     vehicle: Facts.vehicle,
   };
 };
+
+const FleetPrefix = "fleet:";
+export const fleetKey = (id: ObjectId) => `${FleetPrefix}${id.toHexString()}`;
+export const isFleetKey = (key: string) => key.startsWith(FleetPrefix);
+
+/**
+ * Several people share a vehicle or a fleet: one person's idempotency key
+ * must never return another person's conversation.
+ */
+export const personalScope = (access: AssistantAccess, scope: string) =>
+  access.account ? `${scope}:${access.ownerKey}` : scope;
 
 export const ownerKeyFor = (vehicleKey: string, account?: ObjectId | null) =>
   account ? `account:${account.toHexString()}` : vehicleKey;
@@ -188,6 +214,18 @@ export const assertMessageQuota = async (
       10 * MinuteMs,
     ],
   ];
+  if (isFleetKey(access.vehicleKey)) {
+    // AUTHENTICATION_AND_FLEET_MANAGEMENT §16.3: one limit for all fleets.
+    Checks.push([
+      {
+        ownerKey: access.ownerKey,
+        vehicleKey: /^fleet:/,
+        createdAt: { $gte: new Date(Now - DayMs) },
+      },
+      Limits.fleetMessagesPerDay,
+      DayMs,
+    ]);
+  }
 
   for (const [Filter, Limit, WindowMs] of Checks) {
     if (await AssistantRequestModel.countDocuments(Filter) >= Limit) {
