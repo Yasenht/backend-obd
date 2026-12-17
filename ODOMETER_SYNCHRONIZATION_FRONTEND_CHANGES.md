@@ -144,10 +144,12 @@ Every stored reading (all sources), newest `recordedAt` first. It can replace re
 | Vehicle in body ≠ path | `409 VEHICLE_ID_MISMATCH` | Failed list |
 | Same key, different body (readings) | `409 IDEMPOTENCY_KEY_REUSED` | Failed list |
 | Identical request still running | `429 REQUEST_IN_PROGRESS` with `Retry-After` | Retry with the same key |
-| Unknown vehicle, or another owner's vehicle | **`404`** with code `NOT_FOUND` or `VEHICLE_NOT_FOUND` | Not "route not deployed"; check `messages[0].code` |
-| `IMPLAUSIBLE_DISTANCE`, `412`, `401 UNAUTHORIZED`, `403 NOT_OWNER` | **Not returned** by these endpoints | — |
+| Unknown vehicle, or one the caller cannot reach | **`404`** with code `NOT_FOUND` or `VEHICLE_NOT_FOUND` | Not "route not deployed"; check `messages[0].code` |
+| A token is sent but is invalid or expired | **`401 UNAUTHENTICATED`** | Refresh, then repeat |
+| Fleet member without the permission | **`403 FORBIDDEN`** | Keep the reading; do not retry automatically |
+| `IMPLAUSIBLE_DISTANCE`, `412`, the codes `UNAUTHORIZED` and `NOT_OWNER` | **Not returned** by these endpoints | — |
 
-**Authentication is unchanged:** a token is optional, and another owner's vehicle returns `404` (nothing revealed), not `401`/`403`.
+**Corrected on 2026-12-17.** An earlier version said that another owner's vehicle already returned `404`. That was wrong: on the odometer branch these routes ignore the token, and any vehicle can be read by its id. The table above describes the server once the accounts work (`feature/auth-fleet`) is deployed. A token then stays optional only for vehicles without an owner. Details: `AUTHENTICATION_AND_FLEET_FRONTEND_CHANGES.md`.
 
 ## 10. Retries
 

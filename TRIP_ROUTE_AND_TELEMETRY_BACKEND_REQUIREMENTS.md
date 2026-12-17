@@ -119,7 +119,7 @@ Implemented on branch `feature/trip-routes` (built on `feature/odometer-synchron
 | §3 | Done. `end_reason` accepts any text ≤ 40. New fields checked; `null` = unknown. `odometer.start_km` keeps its first saved value |
 | §4 NR1–NR4 | Done in `controllers/health-routes.ts`. Parts 0–999, ≤ 1,000 points, gzip accepted, `422 INVALID_POINT` (also across parts), `PUT` replaces |
 | §5 | `tripRouteParts` collection, unique `(vehicleKey, tripId, part)`. Trip fields stay in the stored payload (MongoDB); no extra columns |
-| §6.1–6.2 | Bearer token required on NR1–NR4 only (`401 UNAUTHENTICATED`). Unknown or foreign vehicle/trip: `403 NOT_OWNER` |
+| §6.1–6.2 | Bearer token required on NR1–NR4 only (`401 UNAUTHENTICATED`). **Changed 2026-12-17 (owner decision F6, `feature/auth-fleet`):** unknown or foreign vehicle → `404 VEHICLE_NOT_FOUND`, no longer `403 NOT_OWNER`; fleet members need `trips.record` to write and `routes.view` to read, else `403 FORBIDDEN` |
 | §6.3 | Parts are gzip-compressed and encrypted with AES-256-GCM (`ROUTE_ENCRYPTION_KEY`), bound to trip and part. Without the key: `503 ROUTES_UNAVAILABLE`. HTTPS: hosting |
 | §6.4 | Errors name the point index only. Routes never reach trip lists or AI prompts. No coordinates in the server log (checked) |
 | §6.5 | Trip deletion (NO1) and vehicle deletion (H7) delete routes. Identity migration (H6) never moves routes. Backups: Atlas retention (owner) |

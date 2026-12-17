@@ -36,16 +36,13 @@ Reply to `TRIP_ROUTE_AND_TELEMETRY_BACKEND_REQUIREMENTS.md`. Conventions unchang
 
 ## 3. Sign-in is required for routes
 
-All four route endpoints need `Authorization: Bearer <accessToken>`. Everything else keeps working without a token.
+All four route endpoints need `Authorization: Bearer <accessToken>`. Sign-in works as in `AUTHENTICATION_AND_FLEET_FRONTEND_CHANGES.md`: by **username**, with a confirmed email. The earlier email login is gone.
 
-| Endpoint | Body | Answer |
-|---|---|---|
-| `POST /api/auth/register` | `{email, password (≥ 8), displayName, consent: {termsVersion, privacyVersion, acceptedAt}}` | The account (no token) |
-| `POST /api/auth/login` | `{email, password}` | `{accessToken, accessExpiresIn, refreshToken, account}` |
-| `POST /api/auth/refresh` | refresh token | New tokens |
+**Changed on 2026-12-17** (accounts and ownership):
 
-- The **vehicle must belong to the signed-in account.** A vehicle registered without a token has no owner, so its routes are refused (`403`). **Open question for the backend team:** how an existing vehicle is attached to an account.
-- Another account's vehicle, an unknown vehicle and a vehicle without an owner all answer the same **`403 NOT_OWNER`**, so nothing is revealed.
+- The vehicle needs an **owner**. `POST /api/vehicles/` with a token registers it for the signed-in account. A vehicle stored without an account is attached the same way, under the same `_id`.
+- The owner may do everything. A fleet member needs `trips.record` to upload or delete a route and `routes.view` to read one. Only the owner may delete all routes (NR4).
+- Another account's vehicle, an unknown vehicle and a vehicle without an owner all answer **`404 VEHICLE_NOT_FOUND`**, so nothing is revealed. This replaces `403 NOT_OWNER`.
 
 ## 4. Route endpoints
 
@@ -102,7 +99,8 @@ Both are safe to repeat.
 | HTTP | `code` | When | App |
 |---|---|---|---|
 | 401 | `UNAUTHENTICATED` | No token, or an invalid or expired one (not `UNAUTHORIZED`) | Refresh or sign in; keep the route on the phone |
-| 403 | `NOT_OWNER` | Not the caller's vehicle or trip, or unknown | Keep on the phone; do not retry automatically |
+| 403 | `FORBIDDEN` | Fleet member without the permission | Keep on the phone; do not retry automatically |
+| 404 | `VEHICLE_NOT_FOUND` | Unknown vehicle, or one the caller cannot reach | Keep on the phone; do not retry automatically |
 | 409 | `TRIP_DELETED` | The trip was deleted | **Delete the route on the phone**; do not retry |
 | 413 | `PART_TOO_LARGE` | Body too large | Split into smaller parts |
 | 415 | `UNSUPPORTED_ENCODING` | `Content-Encoding` other than gzip | Send JSON or gzip |
@@ -111,7 +109,7 @@ Both are safe to repeat.
 | 422 | `INVALID_FIELD` | Missing `source`, no points or more than 1,000 | Failed list |
 | 503 | `ROUTES_UNAVAILABLE` | Route storage not configured on the server | Keep on the phone, retry later |
 
-There is no `404` for these routes: a "route not deployed" check cannot rely on `404` here, and `403`/`401` come first.
+A `404` **with** a code comes from these routes. A `404` **without** a code means that the route is not deployed.
 
 Error messages never contain coordinates, only the point index.
 

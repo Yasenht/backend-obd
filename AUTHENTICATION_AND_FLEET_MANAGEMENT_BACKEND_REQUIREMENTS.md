@@ -4,12 +4,12 @@
 |---|---|
 | Task | `AUTH-FLEET-001` — Accounts, sessions, roles and Smart Fleet Management |
 | Created | 2026-12-17 |
-| Status | `PENDING_BACKEND` |
+| Status | `PENDING_BACKEND`: phases 0 to 5 are implemented on a branch, not deployed ([section 29](#29-backend-implementation-status-2026-12-17)) |
 | Audience | The project owner, who implements the server |
 | Location | Project root, as `AUTHENTICATION_AND_FLEET_MANAGEMENT_IMPLEMENTATION.md` §30.2 asks. Contents follow `Rules.md` §29.3 |
 | Base URL | The value of `HEALTH_API_BASE_URL` (all paths below are relative to it) |
 | App side | Written. Screens, models, HTTP layer and offline rules exist and wait for these endpoints |
-| Server side | **Nothing in this file is implemented**, except the existing routes listed in §4.1 |
+| Server side | See [section 29](#29-backend-implementation-status-2026-12-17). The sections before it keep the original request |
 
 This document is a request, not an approved contract. Words used:
 
@@ -48,8 +48,9 @@ Paths, field names and enum values are contract. So are the error codes marked "
 26. [Known gaps in the app](#26-known-gaps-in-the-app)
 27. [Risks](#27-risks)
 28. [Open questions](#28-open-questions)
-29. [Appendix A: error codes](#appendix-a-error-codes)
-30. [Appendix B: sources checked](#appendix-b-sources-checked)
+29. [Backend implementation status](#29-backend-implementation-status-2026-12-17)
+30. [Appendix A: error codes](#appendix-a-error-codes)
+31. [Appendix B: sources checked](#appendix-b-sources-checked)
 
 ---
 
@@ -2954,6 +2955,39 @@ Gaps G1 to G8 and G12 were **fixed in the app on the same day** and are not list
 | Q12 | Who checks claims for old vehicles, and what proof is enough? | §23, step 4 |
 | Q13 | Final text of the terms and privacy notice, and the rules on employee location in your country? | A lawyer. The app holds a draft, version `2026-12-17` |
 | Q14 | Are 3 offline days right for drivers in areas without coverage? | 7 may be more practical |
+
+---
+
+## 29. Backend implementation status (2026-12-17)
+
+Phases 0 to 5 are implemented on the branch `feature/auth-fleet`, one commit per phase, following owner decisions F1 to F8. **Not deployed.** App-facing details: `AUTHENTICATION_AND_FLEET_FRONTEND_CHANGES.md`.
+
+| Part | Status |
+|---|---|
+| Phase 0 | Done. `GET health/sync` and `GET health/vehicles/profiles` also listed everyone's data without a token. Both now need one |
+| Phase 1, AU1 to AU17 | Done. Argon2id through `hash-wasm`. Email over HTTPS: Brevo, then Resend. Code lifetime, attempts and resend time are fixed at 300 s, 5 and 60 s, not settings |
+| Phase 2, §4.2, §23 | Done. `helpers/route-rules.ts` holds one rule per route. The server does not start if a route has none |
+| Phase 3, FL1 to FL20, FL23 | Done. Needs MongoDB transactions (Atlas or another replica set) |
+| Phase 4, FL21, §14, §15 | Done without push and SSE |
+| Phase 5, FL22 | Done. 30 fleet questions per account and day (`ASSISTANT_FLEET_MESSAGES_PER_DAY`) |
+| Phase 6 | **Off** (`ENFORCE_AUTH=0`) until the owner decides |
+
+Differences from this document:
+
+| Section | Server |
+|---|---|
+| §20 `LIVE_WITHIN_SECONDS` | 150, as §13 and §15 explain, not 90 |
+| §18 `ownerAccountId` | Stored in the existing field `account` of the vehicle |
+| §23 step 4 | Old records move to a quarantine key. `releaseQuarantine()` in `helpers/vehicle-claims.ts` returns them after a check by hand. It has no route |
+| §23 step 5 | **Not built** (decision F8): unclaimed vehicles are never deleted automatically |
+| §11.4 | "Due" means at most 500 km or 7 days left. "Critical" comes from the fault code table |
+| §13.2 | `maintenanceCost` and `currency` are always `null`: no cost is stored (Q10) |
+| §8.4 | Bounce reports are not received (`EMAIL_WEBHOOK_SECRET` is not used) |
+| §3.5, trip routes | `404 VEHICLE_NOT_FOUND` replaces `403 NOT_OWNER` (decision F6) |
+
+Not built: push, SSE, account deletion (Q5), the confirmation link for managed members (Q3), `trips.view` (Q8).
+
+Tests: `tests/auth-fleet-integration.test.ts` and `tests/accounts-unit.test.ts`, with a throwaway MongoDB replica set, an in-memory mailbox and a scripted model. **No real email was sent and Gemini was not called.**
 
 ---
 

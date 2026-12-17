@@ -127,4 +127,4 @@ Implemented in `controllers/health-sync.ts` and `helpers/odometer.ts`, following
 | NO3 | `GET …/odometer/history?limit&offset` → `{ results: [{ km, source, recordedAt, receivedAt, note, warning }], totalCount }`, newest reading first. Readings only; trips stay in N13. |
 | §6.2 rules | Reference = latest confirmed reading not lower than the previous one; a lower one only if `manual` with a non-empty `note`. Trips that **started** before the reference count 0. Trips overlapping in time count once (longest distance). Trips without `distance.km` count 0. |
 | §6.6 | Idempotency keys kept 30 days. |
-| §7 auth | Unchanged: token optional, another owner's vehicle → `404` (nothing revealed). |
+| §7 auth | **Corrected 2026-12-17:** on this branch the token was ignored and any vehicle could be read by its id. Ownership is checked from `feature/auth-fleet` on: a vehicle the caller cannot reach → `404 VEHICLE_NOT_FOUND`. |
