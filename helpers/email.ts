@@ -1,9 +1,11 @@
 /**
  * Email delivery (AUTHENTICATION_AND_FLEET_MANAGEMENT §7.6, §8).
  *
- * One interface, `sendEmail`, with the provider chosen by configuration:
- * Brevo first, Resend as the fallback, both through their HTTPS APIs because
- * free hosts block SMTP ports. Sending happens after the answer: waiting for
+ * One interface, `sendEmail`, with the provider chosen by configuration and an
+ * optional fallback, all over HTTPS because free hosts block SMTP ports.
+ * `google_script` needs no domain and costs nothing: a small script in a Gmail
+ * account sends the message (docs/email-sender). Brevo and Resend need a domain
+ * of their own for real users. Sending happens after the answer: waiting for
  * it would be slow and would reveal whether an account exists (§7.5).
  *
  * Addresses, codes and message texts are never logged.
@@ -131,6 +133,43 @@ const post = async (
   if (!Answer.ok) throw new EmailError(Answer.status);
 };
 
+/**
+ * The script answers 200 also for a refusal, and Google answers 200 with a
+ * page when the script fails, so only `{ ok: true }` counts as sent.
+ */
+const postToScript = async (secret: string, email: OutgoingEmail) => {
+  const Answer = await fetch(scriptUrl()!, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      secret,
+      id: email.idempotencyKey,
+      to: email.to,
+      name: sender().name,
+      subject: email.subject,
+      text: email.text,
+      html: email.html,
+    }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  const Result = await Answer.json().catch(() => null) as
+    | { ok?: boolean; error?: string }
+    | null;
+  if (!Answer.ok || Result?.ok !== true) {
+    throw new EmailError(
+      Result?.error === "quota" ? 429 : Result ? 403 : Answer.status,
+    );
+  }
+};
+
+/** Only Google's own address: the request carries a secret and a code. */
+const scriptUrl = () => {
+  const Url = String(Env.getAll().EMAIL_SCRIPT_URL ?? "").trim();
+  return /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(Url)
+    ? Url
+    : null;
+};
+
 const sender = () => {
   const All = Env.getAll();
   return {
@@ -140,6 +179,7 @@ const sender = () => {
 };
 
 const Providers: Record<string, (key: string) => Transport> = {
+  google_script: (secret) => (email) => postToScript(secret, email),
   brevo: (key) => (email) =>
     post("https://api.brevo.com/v3/smtp/email", { "api-key": key }, {
       sender: sender(),
@@ -173,19 +213,30 @@ const transports = (): Transport[] => {
   if (TestTransport) return [TestTransport];
 
   const All = Env.getAll();
-  if (!All.EMAIL_FROM) return [];
-
-  const First = (All.EMAIL_PROVIDER || "brevo").toLowerCase();
+  const First = firstProvider();
   const Second = First === "brevo" ? "resend" : "brevo";
+
+  // The script sends as its own account; the others need a sender address.
+  const ready = (name: string, key: string | undefined) =>
+    !!key && !!Providers[name] &&
+    (name === "google_script" ? !!scriptUrl() : !!All.EMAIL_FROM);
+
   return [
-    ...(All.EMAIL_API_KEY && Providers[First]
-      ? [Providers[First](All.EMAIL_API_KEY)]
-      : []),
-    ...(All.EMAIL_FALLBACK_API_KEY
-      ? [Providers[Second](All.EMAIL_FALLBACK_API_KEY)]
-      : []),
-  ];
+    [First, All.EMAIL_API_KEY],
+    [Second, All.EMAIL_FALLBACK_API_KEY],
+  ].flatMap(([name, key]) => ready(name!, key) ? [Providers[name!](key!)] : []);
 };
+
+const firstProvider = () =>
+  (Env.getAll().EMAIL_PROVIDER || "brevo").trim().toLowerCase();
+
+/** False: nobody can confirm an address or recover a password. */
+export const emailConfigured = () => transports().length > 0;
+
+/** Below the free daily limit: 100 for Google's script, 300 for Brevo. */
+const dailyLimit = () =>
+  Number(Env.getAll().EMAIL_DAILY_LIMIT) ||
+  (firstProvider() === "google_script" ? 90 : 280);
 
 /* Queue -------------------------------------------------------------------- */
 
@@ -197,7 +248,7 @@ const log = (event: string, details: Record<string, unknown>) =>
 
 /** §7.3: a server-wide ceiling, so one script cannot use up the day's quota. */
 const withinDailyCeiling = async () => {
-  const Max = Number(Env.getAll().EMAIL_DAILY_LIMIT ?? "280") || 280;
+  const Max = dailyLimit();
   const Warning = Math.max(1, Math.floor(Max * 0.7));
 
   const Soft = await countAttempt({

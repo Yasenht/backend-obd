@@ -149,7 +149,7 @@ Every stored reading (all sources), newest `recordedAt` first. It can replace re
 | Fleet member without the permission | **`403 FORBIDDEN`** | Keep the reading; do not retry automatically |
 | `IMPLAUSIBLE_DISTANCE`, `412`, the codes `UNAUTHORIZED` and `NOT_OWNER` | **Not returned** by these endpoints | — |
 
-**Corrected on 2026-12-17.** An earlier version said that another owner's vehicle already returned `404`. That was wrong: on the odometer branch these routes ignore the token, and any vehicle can be read by its id. The table above describes the server once the accounts work (`feature/auth-fleet`) is deployed. A token then stays optional only for vehicles without an owner. Details: `AUTHENTICATION_AND_FLEET_FRONTEND_CHANGES.md`.
+**Corrected on 2026-12-17.** An earlier version said that another owner's vehicle already returned `404`. That was wrong: on the odometer branch these routes ignore the token, and any vehicle can be read by its id. The table above describes the server once the accounts work (`feature/auth-fleet`) is deployed. From then on every request needs a token (`401 UNAUTHENTICATED` without one). Details: `LOGIN_FRONTEND_GUIDE.md`.
 
 ## 10. Retries
 

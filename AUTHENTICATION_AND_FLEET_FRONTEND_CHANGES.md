@@ -2,35 +2,32 @@
 
 Reply to `AUTHENTICATION_AND_FLEET_MANAGEMENT_BACKEND_REQUIREMENTS.md`. Paths, bodies, field names and codes follow that document. This file lists only what differs, what changes for existing screens, and what is not built.
 
-> **Not deployed yet.** Phases 0 to 5 are implemented and tested locally only. No real email was sent and no real Gemini call was made. Keep the current fallbacks until the backend team confirms deployment, and keep `AUTH_REQUIRED=false`: sign-in stays optional.
+> **Not deployed yet.** Implemented and tested locally only. No real email was sent and no real Gemini call was made. Keep the current fallbacks until the backend team confirms deployment.
+>
+> **Sign-in is mandatory** (owner decision of 2026-12-17). Build with `AUTH_REQUIRED=true`. The screens, requests and messages are in `LOGIN_FRONTEND_GUIDE.md`.
 
 ## 1. Summary
 
 | # | Change | App work |
 |---|---|---|
-| 1 | A bad or expired token now answers `401` on **every** route, also where a token is optional | **Required** |
+| 1 | Every route needs a token, apart from the few named in `LOGIN_FRONTEND_GUIDE.md`. Without one, or with an expired one: `401` | **Required** |
 | 2 | After sign-in, vehicles stored without an account answer `404` until they are added again | **Required** |
-| 3 | Without a token, only vehicles that have no owner can be reached | **Required** |
-| 4 | `health/sync`, `health/vehicles/profiles` and name search need an account | **Required** |
-| 5 | Trip routes: `404 VEHICLE_NOT_FOUND` instead of `403 NOT_OWNER` | **Required** |
-| 6 | The earlier email login is replaced by AU1 to AU17 | Check that nothing calls it |
-| 7 | Fleet endpoints FL1 to FL23 | Connect; see section 5 |
-| 8 | Fleet assistant (FL22) | Connect; see section 6 |
+| 3 | Trip routes: `404 VEHICLE_NOT_FOUND` instead of `403 NOT_OWNER` | **Required** |
+| 4 | The earlier email login is replaced by AU1 to AU17 | Check that nothing calls it |
+| 5 | Fleet endpoints FL1 to FL23 | Connect; see section 5 |
+| 6 | Fleet assistant (FL22) | Connect; see section 6 |
 
 ## 2. Tokens
 
 | Request | Answer |
 |---|---|
-| No token, vehicle without an owner | Works as today |
-| No token, vehicle that has an owner | `404 VEHICLE_NOT_FOUND` |
-| No token, route that always needs an account | `401 UNAUTHENTICATED` |
-| Invalid or expired token, any route outside `auth/` | `401 UNAUTHENTICATED`, even for a vehicle without an owner |
+| No token, or an invalid or expired one | `401 UNAUTHENTICATED` |
 | Valid token, vehicle the account cannot reach | `404 VEHICLE_NOT_FOUND` |
 | Valid token, fleet member without the permission | `403 FORBIDDEN` |
 
-Until now vehicle and health routes ignored the token. An old token in the header was harmless; now it fails the request. Refresh before repeating, or send no token at all when signed out.
+Until now vehicle and health routes ignored the token. An old token in the header was harmless; now it fails the request. Refresh, then repeat once.
 
-An access token lasts 15 minutes. These routes always need one: `fleets/…`, the trip route endpoints, `GET health/sync`, `GET health/vehicles/profiles`, and the signed-in routes of `auth/`.
+An access token lasts 15 minutes.
 
 A `404` **with** a code comes from the route. A `404` **without** a code means that the route is not deployed.
 
@@ -44,11 +41,10 @@ A signed-in account does not see a vehicle that was stored without one. The app 
 | The account already owns this VIN | `200` with the stored vehicle. The sent fields are **not** saved |
 | Another account owns this VIN | `201` with a separate, new vehicle. Nothing says that the VIN exists elsewhere |
 | New VIN | `201` with a new vehicle |
-| No token, VIN already stored without an owner | `409 VEHICLE_ALREADY_REGISTERED`, as today |
 
 In the first case the **older records on the server stay hidden** until the backend team has checked the claim by hand. Lists are then empty although the car is not new. Suggested text: "Older records are being reviewed." Records still on the phone can be uploaded normally.
 
-Search without a token answers only to a complete 17-character VIN of a vehicle without an owner.
+Search finds only vehicles that the account can reach.
 
 ## 4. Existing screens used by fleet members
 
@@ -125,7 +121,7 @@ Content-Type: application/json
 
 1. Expired access token on `GET …/odometer` → `401`, one refresh, one repeat.
 2. Sign in on a phone with a car stored earlier → `404`, the car is added again, same `_id`, uploads continue.
-3. Sign out → no `Authorization` header is sent, not an old one.
+3. Sign out → the app returns to the sign-in screen and sends no old token.
 4. A driver's assignment ends → reading answers `404`, pending trips still upload.
 5. A driver with an empty plan saves → the owner's plan is unchanged.
 6. The owner asks the fleet assistant → every `vehicleId` is `fleet:<id>`.

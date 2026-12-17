@@ -15,7 +15,7 @@ export type RouteRule =
   | { kind: "public" }
   /** The route has its own checks (the account routes themselves). */
   | { kind: "own" }
-  /** A token is used when sent; required once ENFORCE_AUTH is on. */
+  /** A token is required, unless ENFORCE_AUTH is switched off. */
   | { kind: "optional" }
   /** A token is required. */
   | { kind: "account" }
@@ -70,6 +70,14 @@ const Assistant = vehicle("assistant.use", { personal: true });
 const FleetAssistant = fleet({ all: ["assistant.use", "fleet.stats.view"] });
 
 export const RouteRules: Record<string, RouteRule> = {
+  // Framework: the status page is open, the diagnostic pages are not.
+  "api.home": Public,
+  "api.test": Optional,
+  "api.postman": Optional,
+  "api.heapSnapshot": Optional,
+  "api.memoryUsage": Optional,
+  "api.prometheusMetrics": Optional,
+
   // Account routes check their own tokens.
   "auth.usernameAvailability": Own,
   "auth.register": Own,

@@ -15,7 +15,9 @@ Reply to `TRIP_ROUTE_AND_TELEMETRY_BACKEND_REQUIREMENTS.md`. Conventions unchang
 | 5 | Errors differ from §8 of the requirements | Required |
 | 6 | Deleting a trip or vehicle deletes its route | Wording |
 
-## 2. Trip summary (N12, N13) — no token needed, as before
+## 2. Trip summary (N12, N13)
+
+Since the decision of 2026-12-17 these requests need a token too, like every other request.
 
 - `end_reason`: any text of 1–40 characters (for example `deviceDisconnected`, `ecuConnectionLost`). Trips with these values were rejected with `422` before this change.
 - New fields are checked when present; `null` is always allowed and means unknown:
@@ -36,7 +38,7 @@ Reply to `TRIP_ROUTE_AND_TELEMETRY_BACKEND_REQUIREMENTS.md`. Conventions unchang
 
 ## 3. Sign-in is required for routes
 
-All four route endpoints need `Authorization: Bearer <accessToken>`. Sign-in works as in `AUTHENTICATION_AND_FLEET_FRONTEND_CHANGES.md`: by **username**, with a confirmed email. The earlier email login is gone.
+All four route endpoints need `Authorization: Bearer <accessToken>`. Sign-in works as in `LOGIN_FRONTEND_GUIDE.md`: by **username**, with a confirmed email. The earlier email login is gone.
 
 **Changed on 2026-12-17** (accounts and ownership):
 

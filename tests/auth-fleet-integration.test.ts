@@ -40,7 +40,12 @@ import {
   setAssistantModelProvider,
 } from "@Jobs/assistant-model.service.ts";
 import { buildFleetAssistantContext } from "@Helpers/fleet-assistant.ts";
-import { emailsSettled, sendEmail, setEmailTransport } from "@Helpers/email.ts";
+import {
+  emailConfigured,
+  emailsSettled,
+  sendEmail,
+  setEmailTransport,
+} from "@Helpers/email.ts";
 import {
   AccountModel,
   ChallengeModel,
@@ -229,6 +234,8 @@ Deno.test({
       ...Env.getAll(),
       DATABASE_CONNECTION_STRING: Mongo.url,
       JWT_SECRET: "auth-fleet-integration-secret-0123456789abcdef",
+      // Off for phases 0 to 2; the step "sign-in is mandatory" turns it on.
+      ENFORCE_AUTH: "0",
       GEMINI_API_KEY: "",
       RATE_LIMITER_ENABLED: "0",
       FLEET_STATUS_CACHE_SECONDS: "0",
@@ -1030,32 +1037,66 @@ Deno.test({
         expect(await DiagnosticScanModel.countDocuments({})).toBe(0);
       });
 
-      await t.step(
-        "ENFORCE_AUTH refuses requests without a token",
-        async () => {
-          const Ownerless = (await call("POST", "/vehicles/", {
-            vin: "5HGCM82633A004356",
-            vehicle_name: "Nobody's",
-          })).data;
-          const path = `/vehicles/${Ownerless._id}/`;
-          expect((await call("GET", path)).status).toBe(200);
+      await t.step("sign-in is mandatory on every route (§24)", async () => {
+        const Ownerless = (await call("POST", "/vehicles/", {
+          vin: "5HGCM82633A004356",
+          vehicle_name: "Nobody's",
+        })).data;
+        const path = `/vehicles/${Ownerless._id}/`;
+        expect((await call("GET", path)).status).toBe(200);
 
-          const Before = Env.configuration;
-          Env.configuration = { ...Env.getAll(), ENFORCE_AUTH: "1" };
-          try {
-            const Refused = await call("GET", path);
-            expect([Refused.status, Refused.code])
-              .toEqual([401, "UNAUTHENTICATED"]);
-            expect((await call("GET", "/health/healthz")).status).toBe(200);
-            expect(
-              (await call("GET", `/vehicles/${CarA._id}/`, undefined, Tokens.a))
-                .status,
-            ).toBe(200);
-          } finally {
-            Env.configuration = Before;
-          }
-        },
-      );
+        // A missing or misspelled setting means "required". It stays on for
+        // the rest of this suite.
+        for (const Value of ["yes", ""]) {
+          Env.configuration = { ...Env.getAll(), ENFORCE_AUTH: Value };
+          expect((await call("GET", path)).code).toBe("UNAUTHENTICATED");
+        }
+
+        const Open: string[] = [];
+        for (const Route of await allRoutes()) {
+          await resetLimits();
+          const Url = Route.path.replace(/:vehicleId/g, Ownerless._id)
+            .replace(/:([a-zA-Z]+)\??/g, "x") || "/";
+          const Answer = await call(
+            Route.method,
+            Url,
+            ["GET", "DELETE"].includes(Route.method) ? undefined : {},
+          );
+          if (Answer.status !== 401) Open.push(Route.name);
+        }
+        // What is needed to get an account, the status pages and the image
+        // file, which checks the signature in its address.
+        expect(Open.toSorted()).toEqual([
+          "analyzeDtc.check",
+          "api.home",
+          "auth.changeEmail",
+          "auth.forgotPassword",
+          "auth.login",
+          "auth.logout",
+          "auth.refresh",
+          "auth.register",
+          "auth.resendCode",
+          "auth.resetPassword",
+          "auth.usernameAvailability",
+          "auth.verifyEmail",
+          "auth.verifyRecoveryCode",
+          "healthMonitoring.getImageContent",
+          "healthReports.healthz",
+          "healthReports.version",
+        ]);
+        expect(
+          (await call(
+            "GET",
+            `/health/vehicles/vehicle%3A${Ownerless._id}/image/content`,
+          )).status,
+        ).toBe(404);
+        expect(
+          (await call("GET", `/vehicles/${CarA._id}/`, undefined, Tokens.a))
+            .status,
+        ).toBe(200);
+        expect((await call("GET", "/memory/usage", undefined, Tokens.a)).status)
+          .toBe(200);
+      });
 
       /* ---- §25.2 fleets and isolation -------------------------------- */
 
@@ -2587,6 +2628,156 @@ Deno.test({
         expect(RoleCeilings.driver.size).toBe(17);
         expect(RoleCeilings.viewer.size).toBe(11);
         expect(RoleCeilings.manager.size).toBe(23);
+      });
+
+      await t.step("email: the free script, Brevo when it fails", async () => {
+        await resetLimits();
+        const Before = Env.configuration;
+        const RealFetch = globalThis.fetch;
+        const Sent: any[] = [];
+        const Properties: Record<string, string> = {};
+        const Cached: Record<string, string> = {};
+        const Logged: string[] = [];
+        let Quota = 100;
+
+        // The real Code.gs, with stand-ins for Google's services.
+        const Script = new Function(
+          "PropertiesService",
+          "CacheService",
+          "MailApp",
+          "ContentService",
+          "Utilities",
+          "console",
+          `${await Deno.readTextFile("docs/email-sender/Code.gs")}
+          return { setup, doPost };`,
+        )(
+          {
+            getScriptProperties: () => ({
+              getProperty: (key: string) => Properties[key] ?? null,
+              setProperty: (key: string, value: string) => {
+                Properties[key] = value;
+              },
+            }),
+          },
+          {
+            getScriptCache: () => ({
+              get: (key: string) => Cached[key] ?? null,
+              put: (key: string, value: string) => {
+                Cached[key] = value;
+              },
+              remove: (key: string) => {
+                delete Cached[key];
+              },
+            }),
+          },
+          {
+            getRemainingDailyQuota: () => Quota,
+            sendEmail: (message: any) => {
+              Quota--;
+              Sent.push(message);
+            },
+          },
+          {
+            MimeType: { JSON: "json" },
+            createTextOutput: (text: string) => ({ setMimeType: () => text }),
+          },
+          { getUuid: () => crypto.randomUUID() },
+          { log: (line: string) => Logged.push(line) },
+        );
+        Script.setup();
+        const Secret = Logged[0].split(" = ")[1];
+        expect(Secret.length).toBe(64);
+        const run = (body: unknown): any =>
+          JSON.parse(
+            Script.doPost({ postData: { contents: JSON.stringify(body) } }),
+          );
+
+        const Url = "https://script.google.com/macros/s/AKfy_test-1/exec";
+        const Posts: string[] = [];
+        let LoseAnswer = false;
+        setEmailTransport(null);
+        globalThis.fetch = ((url: string, init: any) => {
+          if (String(url).startsWith(Host)) return RealFetch(url, init);
+          Posts.push(String(url));
+          if (String(url).includes("brevo")) {
+            return Promise.resolve(new Response("{}", { status: 201 }));
+          }
+          const Text = JSON.stringify(run(JSON.parse(init.body)));
+          if (LoseAnswer) {
+            LoseAnswer = false;
+            // Google shows a page with status 200 when something breaks.
+            return Promise.resolve(new Response("<html>Error</html>"));
+          }
+          return Promise.resolve(new Response(Text));
+        }) as typeof fetch;
+        const send = async (to: string) => {
+          sendEmail(to, { type: "verification_code", code: "012345" });
+          await emailsSettled();
+        };
+
+        try {
+          Env.configuration = {
+            ...Env.getAll(),
+            EMAIL_PROVIDER: "google_script",
+            EMAIL_SCRIPT_URL: Url,
+            EMAIL_API_KEY: Secret,
+            EMAIL_FROM: "",
+            EMAIL_FALLBACK_API_KEY: "",
+          };
+          expect(emailConfigured()).toBe(true);
+          await send("a@example.test");
+          expect(Posts).toEqual([Url]);
+          expect(Sent.length).toBe(1);
+          expect(Sent[0]).toMatchObject({
+            to: "a@example.test",
+            name: "DriveScope",
+          });
+          expect(Sent[0].body).toContain("012345");
+          expect(Sent[0].subject).not.toContain("012345");
+
+          // A lost answer is repeated, but the person gets one message.
+          LoseAnswer = true;
+          await send("b@example.test");
+          expect(Posts.length).toBe(3);
+          expect(Sent.length).toBe(2);
+
+          // Strangers, several recipients and broken requests are refused.
+          const Valid = {
+            secret: Secret,
+            id: "1",
+            to: "c@example.test",
+            subject: "s",
+            text: "t",
+          };
+          expect(run({ ...Valid, secret: "wrong" }).error).toBe("refused");
+          expect(run({ ...Valid, secret: undefined }).error).toBe("refused");
+          expect(run({ ...Valid, to: "c@example.test,d@example.test" }).error)
+            .toBe("invalid");
+          expect(run(null).error).toBe("refused");
+          expect(Sent.length).toBe(2);
+
+          // The day's free quota is used up: the second sender takes over.
+          Quota = 0;
+          Env.configuration = {
+            ...Env.getAll(),
+            EMAIL_FALLBACK_API_KEY: "brevo-test-key",
+            EMAIL_FROM: "app@example.test",
+          };
+          await send("e@example.test");
+          expect(Sent.length).toBe(2);
+          expect(Posts.at(-1)).toContain("api.brevo.com");
+
+          // The secret goes to Google's address only.
+          Env.configuration = {
+            ...Env.getAll(),
+            EMAIL_FALLBACK_API_KEY: "",
+            EMAIL_SCRIPT_URL: "https://evil.example/macros/s/x/exec",
+          };
+          expect(emailConfigured()).toBe(false);
+        } finally {
+          globalThis.fetch = RealFetch;
+          Env.configuration = Before;
+        }
       });
 
       await t.step("email: Brevo first, Resend when it fails", async () => {

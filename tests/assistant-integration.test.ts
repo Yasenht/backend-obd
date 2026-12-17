@@ -301,6 +301,8 @@ Deno.test({
     setEnv({
       DATABASE_CONNECTION_STRING: Mongo.url,
       JWT_SECRET: "assistant-integration-secret-0123456789abcdef",
+      // This suite also covers requests without an account.
+      ENFORCE_AUTH: "0",
       ASSISTANT_SYNC_WAIT_MS: "4000",
       ASSISTANT_HEARTBEAT_MS: "150",
       ASSISTANT_REQUIRE_AUTH: "0",

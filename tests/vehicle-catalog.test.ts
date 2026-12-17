@@ -221,6 +221,8 @@ Deno.test({
       ...Env.getAll(),
       DATABASE_CONNECTION_STRING: Mongo.url,
       JWT_SECRET: "catalog-integration-secret-0123456789abcdef",
+      // This suite also covers requests without an account.
+      ENFORCE_AUTH: "0",
       GEMINI_API_KEY: "",
     };
 

@@ -34,9 +34,12 @@ import {
 } from "@Helpers/envelope.ts";
 import { RawResponse } from "@Core/common/mod.ts";
 
-/** §24 phase 6: refuse every request without a token. Off by default. */
+/**
+ * §24 phase 6: every request without a token is refused. On unless it is
+ * switched off by name, so a missing or misspelled setting never opens data.
+ */
 export const authEnforced = () =>
-  ["1", "true"].includes(
+  !["0", "false"].includes(
     String(Env.getAll().ENFORCE_AUTH ?? "").trim().toLowerCase(),
   );
 
@@ -187,8 +190,8 @@ export const guard = () => {
   return Object.assign(Guard, { isAccessGuard: true });
 };
 
-/** Framework routes (status page, development tools) outside this API. */
-const FrameworkScopes = new Set(["api"]);
+/** Exists only outside production, so its rule may have no route. */
+const DevelopmentRoutes = new Set(["api.postman"]);
 
 export interface RouteProblem {
   route: string;
@@ -202,7 +205,6 @@ export const findUnguardedRoutes = async (): Promise<RouteProblem[]> => {
 
   await new Server(APIController).prepare(async (routes: any[]) => {
     for (const Route of routes) {
-      if (FrameworkScopes.has(Route.scope)) continue;
       const Name = `${Route.scope}.${Route.options.name}`;
       Seen.add(Name);
 
@@ -221,7 +223,9 @@ export const findUnguardedRoutes = async (): Promise<RouteProblem[]> => {
   });
 
   for (const Name of Object.keys(RouteRules)) {
-    if (!Seen.has(Name)) Problems.push({ route: Name, reason: "unknown rule" });
+    if (!Seen.has(Name) && !DevelopmentRoutes.has(Name)) {
+      Problems.push({ route: Name, reason: "unknown rule" });
+    }
   }
   return Problems;
 };

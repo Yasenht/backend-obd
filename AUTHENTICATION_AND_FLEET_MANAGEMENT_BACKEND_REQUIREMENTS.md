@@ -4,7 +4,7 @@
 |---|---|
 | Task | `AUTH-FLEET-001` — Accounts, sessions, roles and Smart Fleet Management |
 | Created | 2026-12-17 |
-| Status | `PENDING_BACKEND`: phases 0 to 5 are implemented on a branch, not deployed ([section 29](#29-backend-implementation-status-2026-12-17)) |
+| Status | `PENDING_BACKEND`: phases 0 to 6 are implemented on a branch, not deployed ([section 29](#29-backend-implementation-status-2026-12-17)) |
 | Audience | The project owner, who implements the server |
 | Location | Project root, as `AUTHENTICATION_AND_FLEET_MANAGEMENT_IMPLEMENTATION.md` §30.2 asks. Contents follow `Rules.md` §29.3 |
 | Base URL | The value of `HEALTH_API_BASE_URL` (all paths below are relative to it) |
@@ -2960,22 +2960,24 @@ Gaps G1 to G8 and G12 were **fixed in the app on the same day** and are not list
 
 ## 29. Backend implementation status (2026-12-17)
 
-Phases 0 to 5 are implemented on the branch `feature/auth-fleet`, one commit per phase, following owner decisions F1 to F8. **Not deployed.** App-facing details: `AUTHENTICATION_AND_FLEET_FRONTEND_CHANGES.md`.
+Phases 0 to 6 are implemented on the branch `feature/auth-fleet`, following owner decisions F1 to F8 and the decision of the same day to make sign-in mandatory. **Not deployed.** App-facing details: `LOGIN_FRONTEND_GUIDE.md` and `AUTHENTICATION_AND_FLEET_FRONTEND_CHANGES.md`.
 
 | Part | Status |
 |---|---|
 | Phase 0 | Done. `GET health/sync` and `GET health/vehicles/profiles` also listed everyone's data without a token. Both now need one |
-| Phase 1, AU1 to AU17 | Done. Argon2id through `hash-wasm`. Email over HTTPS: Brevo, then Resend. Code lifetime, attempts and resend time are fixed at 300 s, 5 and 60 s, not settings |
+| Phase 1, AU1 to AU17 | Done. Argon2id through `hash-wasm`. Email over HTTPS, see the first row of the next table. Code lifetime, attempts and resend time are fixed at 300 s, 5 and 60 s, not settings |
 | Phase 2, §4.2, §23 | Done. `helpers/route-rules.ts` holds one rule per route. The server does not start if a route has none |
 | Phase 3, FL1 to FL20, FL23 | Done. Needs MongoDB transactions (Atlas or another replica set) |
 | Phase 4, FL21, §14, §15 | Done without push and SSE |
 | Phase 5, FL22 | Done. 30 fleet questions per account and day (`ASSISTANT_FLEET_MESSAGES_PER_DAY`) |
-| Phase 6 | **Off** (`ENFORCE_AUTH=0`) until the owner decides |
+| Phase 6 | **On by default**, also when `ENFORCE_AUTH` is missing. Only `0` or `false` switches it off. The framework's memory, metrics, heap and test pages need a token too |
 
 Differences from this document:
 
 | Section | Server |
 |---|---|
+| §8.3, Q1 (email) | **The owner will not buy a domain.** Codes are sent free of charge by a Google Apps Script in a Gmail account made for the app (`EMAIL_PROVIDER=google_script`, setup in `docs/email-sender/README.md`). Limit: 100 recipients a day. Brevo and Resend stay available, also as the second sender |
+| §24 phase 6 | Switched on before old app versions are rare. They stop syncing on the day of deployment |
 | §20 `LIVE_WITHIN_SECONDS` | 150, as §13 and §15 explain, not 90 |
 | §18 `ownerAccountId` | Stored in the existing field `account` of the vehicle |
 | §23 step 4 | Old records move to a quarantine key. `releaseQuarantine()` in `helpers/vehicle-claims.ts` returns them after a check by hand. It has no route |

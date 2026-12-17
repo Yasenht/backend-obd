@@ -27,6 +27,10 @@ import { prometheusRegister } from "./common/prometheus.ts";
 
 @Controller("/api/", {
   name: "api",
+  // Loaded late: the guard itself reads the routes of this controller.
+  middlewares: async () => [
+    (await import("@Helpers/access-guard.ts")).guard(),
+  ],
   childs: async () => {
     const Controllers: Array<typeof BaseController> = [];
 
