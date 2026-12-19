@@ -60,6 +60,15 @@ const Messages: Record<string, string> = {
   ASSIGNMENT_OVERLAP: "السائق مسند إلى هذه السيارة في الفترة نفسها.",
   IDEMPOTENCY_KEY_REUSED: "استُخدم هذا الطلب من قبل ببيانات مختلفة.",
   INVALID_SAMPLE: "لقطة غير صالحة.",
+  // Parts (SMART_VEHICLE_PARTS_BACKEND_REQUIREMENTS.md)
+  VALIDATION_ERROR: "قيمة غير صالحة.",
+  INVALID_GTIN: "رقم الباركود غير صحيح.",
+  PART_NOT_FOUND: "هذه القطعة غير موجودة.",
+  IMAGE_TOO_LARGE: "الصورة كبيرة جداً.",
+  UNSUPPORTED_MEDIA_TYPE: "نوع الصورة غير مدعوم. استخدم JPEG أو PNG.",
+  INSUFFICIENT_STOCK: "الكمية في المخزون لا تكفي.",
+  PROVIDER_ERROR: "تعذّرت القراءة الآن. حاول لاحقاً.",
+  PROVIDER_TIMEOUT: "استغرقت القراءة وقتاً طويلاً. حاول مجدداً.",
 };
 
 export interface ProblemItem {

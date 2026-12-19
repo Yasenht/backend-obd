@@ -2506,7 +2506,7 @@ Deno.test({
         const Routes = (await allRoutes()).filter((route) =>
           RouteRules[route.name]?.kind === "fleet"
         );
-        expect(Routes.length).toBe(35);
+        expect(Routes.length).toBe(40);
 
         for (const Route of Routes) {
           const Body = ["GET", "DELETE"].includes(Route.method)

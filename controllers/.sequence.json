@@ -14,7 +14,9 @@
     "health-routes.ts",
     "health-monitoring.ts",
     "health-assistant.ts",
-    "fleet-assistant.ts"
+    "fleet-assistant.ts",
+    "parts.ts",
+    "fleet-parts.ts"
   ],
   "sequence.development": [],
   "sequence.test": [],
