@@ -4,7 +4,9 @@
 
 Use this file to build or check the screens. All answers below were recorded from the server on a test machine; tokens are shortened. Full rules are in `AUTHENTICATION_AND_FLEET_MANAGEMENT_BACKEND_REQUIREMENTS.md` (§5 to §9). Changes for other screens are in `AUTHENTICATION_AND_FLEET_FRONTEND_CHANGES.md`.
 
-> **Not deployed yet.** Wait for the backend team to confirm the date. From that day on, **app versions without sign-in can no longer sync.** They keep working with the data on the phone.
+> **Live since 2026-12-17** on `https://backend-obd.onrender.com/api`. **App versions without sign-in can no longer sync.** They keep working with the data on the phone.
+>
+> Codes arrive only once the email sender is set up. Check `GET health/healthz`: while `email` is `not_configured`, registration answers `503`. If `email` is missing, the server still runs the version that answers success without sending.
 
 ## 1. What to do
 
@@ -130,7 +132,9 @@ Six boxes or one field, digits only, left to right also in Arabic. Offer the cod
 
 An account that is not confirmed within 24 hours is deleted. The person registers again.
 
-The sender has a **daily limit**. The server answers success even when no code can be sent. After two codes did not arrive, show: "إن لم يصل الرمز، حاول مجدداً غداً."
+`503 SERVICE_UNAVAILABLE` from register, resend, change address or forgot password: no email can be sent at the moment. Show: "تعذّر إرسال الرمز الآن. حاول لاحقاً." Do not open the code screen.
+
+The sender also has a **daily limit**. The server still answers success when that is reached or when a single message fails. After two codes did not arrive, show: "إن لم يصل الرمز، حاول مجدداً غداً."
 
 ### 3.4 Forgot password
 

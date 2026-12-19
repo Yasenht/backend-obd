@@ -68,7 +68,7 @@ import {
   enforceTraffic,
   refundAttempt,
 } from "@Helpers/rate-limits.ts";
-import { sendEmail } from "@Helpers/email.ts";
+import { requireEmail, sendEmail } from "@Helpers/email.ts";
 import { hmacHex } from "@Helpers/server-keys.ts";
 import {
   isDuplicateKeyError,
@@ -192,6 +192,7 @@ export default class AuthController extends BaseController {
   @Post("/register")
   public register(_route: IRoute) {
     return answer(async (ctx) => {
+      requireEmail();
       const Body = await readBody(ctx);
       const Username = normalizeUsername(textField(Body, "username") ?? "");
       const Email = normalizeEmail(textField(Body, "email") ?? "");
@@ -350,6 +351,7 @@ export default class AuthController extends BaseController {
   @Post("/email/change")
   public changeEmail(_route: IRoute) {
     return answer(async (ctx) => {
+      requireEmail();
       const Body = await readBody(ctx);
       const ChallengeId = required(Body, "challengeId", 80);
       const Email = normalizeEmail(textField(Body, "email") ?? "");
@@ -397,6 +399,7 @@ export default class AuthController extends BaseController {
   @Post("/otp/resend")
   public resendCode(_route: IRoute) {
     return answer(async (ctx) => {
+      requireEmail();
       const Body = await readBody(ctx);
       const ChallengeId = required(Body, "challengeId", 80);
       await limitByIp(ctx, "email:ip", 20, HourSeconds);
@@ -671,6 +674,7 @@ export default class AuthController extends BaseController {
   @Post("/password/forgot")
   public forgotPassword(_route: IRoute) {
     return answer(async (ctx) => {
+      requireEmail();
       const Body = await readBody(ctx);
       const Identifier = required(Body, "identifier", 254).toLowerCase();
 

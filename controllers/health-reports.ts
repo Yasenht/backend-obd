@@ -30,6 +30,7 @@ import {
   SensorReadingModel,
   VehicleProfileModel,
 } from "@Models/health.ts";
+import { emailStatus } from "@Helpers/email.ts";
 import { guard } from "@Helpers/access-guard.ts";
 import {
   accountFilter,
@@ -788,6 +789,7 @@ export default class HealthReportsController extends BaseController {
             version: "1.0.0",
             database: Connected ? "ok" : "down",
             queue: "ok",
+            email: emailStatus(),
             time: new Date().toISOString(),
           });
       },

@@ -11,6 +11,7 @@
  * Addresses, codes and message texts are never logged.
  */
 import { Env } from "@Core/common/env.ts";
+import { problem } from "@Helpers/envelope.ts";
 import { countAttempt } from "@Helpers/rate-limits.ts";
 
 export type EmailLanguage = "ar" | "en";
@@ -112,7 +113,7 @@ const render = (message: EmailMessage, language: EmailLanguage) => {
 /* Providers ---------------------------------------------------------------- */
 
 class EmailError extends Error {
-  constructor(public status: number) {
+  constructor(public status: number, public reason?: string) {
     super(`email provider answered ${status}`);
     this.name = "EmailError";
   }
@@ -156,27 +157,39 @@ const postToScript = async (secret: string, email: OutgoingEmail) => {
     | { ok?: boolean; error?: string }
     | null;
   if (!Answer.ok || Result?.ok !== true) {
+    // "page": Google's own page instead of the script's answer.
     throw new EmailError(
-      Result?.error === "quota" ? 429 : Result ? 403 : Answer.status,
+      Answer.status,
+      ["refused", "invalid", "quota", "failed"].includes(Result?.error ?? "")
+        ? Result!.error
+        : "page",
     );
   }
 };
 
-/** Only Google's own address: the request carries a secret and a code. */
+/** A setting without the spaces or quotes that come along when pasting. */
+const setting = (name: string) =>
+  String(Env.getAll()[name] ?? "").trim().replace(/^(["'])(.*)\1$/, "$2")
+    .trim();
+
+/**
+ * Only Google's own address: the request carries a secret and a code. The
+ * part `/u/1/` appears when several accounts are signed in; it is left out,
+ * because it means nothing outside that browser.
+ */
 const scriptUrl = () => {
-  const Url = String(Env.getAll().EMAIL_SCRIPT_URL ?? "").trim();
-  return /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(Url)
-    ? Url
+  const Parts =
+    /^https:\/\/script\.google\.com(\/a\/macros\/[\w.-]+|\/macros)(?:\/u\/\d+)?\/s\/([\w-]+)\/exec\/?$/
+      .exec(setting("EMAIL_SCRIPT_URL"));
+  return Parts
+    ? `https://script.google.com${Parts[1]}/s/${Parts[2]}/exec`
     : null;
 };
 
-const sender = () => {
-  const All = Env.getAll();
-  return {
-    email: All.EMAIL_FROM ?? "",
-    name: All.EMAIL_FROM_NAME || "DriveScope",
-  };
-};
+const sender = () => ({
+  email: setting("EMAIL_FROM"),
+  name: setting("EMAIL_FROM_NAME") || "DriveScope",
+});
 
 const Providers: Record<string, (key: string) => Transport> = {
   google_script: (secret) => (email) => postToScript(secret, email),
@@ -208,34 +221,70 @@ export const setEmailTransport = (transport: Transport | null) => {
   TestTransport = transport;
 };
 
+/** A script address alone is enough to mean the script. */
+const firstProvider = () =>
+  setting("EMAIL_PROVIDER").toLowerCase() ||
+  (setting("EMAIL_SCRIPT_URL") ? "google_script" : "brevo");
+
+const secondProvider = () => firstProvider() === "brevo" ? "resend" : "brevo";
+
+/** Names of the settings that are missing or wrong; never their values. */
+const missingFor = (name: string, keySetting: string): string[] => {
+  if (!Providers[name]) return ["EMAIL_PROVIDER"];
+  return [
+    ...(setting(keySetting) ? [] : [keySetting]),
+    ...(name === "google_script"
+      ? scriptUrl() ? [] : ["EMAIL_SCRIPT_URL"]
+      // The script sends as its own account; the others need an address.
+      : sender().email
+      ? []
+      : ["EMAIL_FROM"]),
+  ];
+};
+
 /** The configured providers, in the order they are tried. */
 const transports = (): Transport[] => {
   if (TestTransport) return [TestTransport];
-
-  const All = Env.getAll();
-  const First = firstProvider();
-  const Second = First === "brevo" ? "resend" : "brevo";
-
-  // The script sends as its own account; the others need a sender address.
-  const ready = (name: string, key: string | undefined) =>
-    !!key && !!Providers[name] &&
-    (name === "google_script" ? !!scriptUrl() : !!All.EMAIL_FROM);
-
   return [
-    [First, All.EMAIL_API_KEY],
-    [Second, All.EMAIL_FALLBACK_API_KEY],
-  ].flatMap(([name, key]) => ready(name!, key) ? [Providers[name!](key!)] : []);
+    [firstProvider(), "EMAIL_API_KEY"],
+    [secondProvider(), "EMAIL_FALLBACK_API_KEY"],
+  ].flatMap(([name, key]) =>
+    missingFor(name, key).length ? [] : [Providers[name](setting(key))]
+  );
 };
-
-const firstProvider = () =>
-  (Env.getAll().EMAIL_PROVIDER || "brevo").trim().toLowerCase();
 
 /** False: nobody can confirm an address or recover a password. */
 export const emailConfigured = () => transports().length > 0;
 
+/** For the operator's log: what to correct in the server's settings. */
+export const emailProblems = () =>
+  emailConfigured() ? [] : missingFor(firstProvider(), "EMAIL_API_KEY");
+
+let LastDelivery: "ok" | "failing" | null = null;
+
+/** For the status page. "unknown": ready, but nothing was sent since start. */
+export const emailStatus = () =>
+  emailConfigured() ? LastDelivery ?? "unknown" : "not_configured";
+
+/**
+ * Refuses a request that could only end in waiting for a code that nobody
+ * sends. The same for everyone, so it says nothing about an account.
+ */
+export const requireEmail = () => {
+  if (!emailConfigured()) {
+    console.error(
+      JSON.stringify({
+        event: "email.not_configured",
+        missing: emailProblems(),
+      }),
+    );
+    throw problem(503, "SERVICE_UNAVAILABLE");
+  }
+};
+
 /** Below the free daily limit: 100 for Google's script, 300 for Brevo. */
 const dailyLimit = () =>
-  Number(Env.getAll().EMAIL_DAILY_LIMIT) ||
+  Number(setting("EMAIL_DAILY_LIMIT")) ||
   (firstProvider() === "google_script" ? 90 : 280);
 
 /* Queue -------------------------------------------------------------------- */
@@ -269,7 +318,9 @@ const withinDailyCeiling = async () => {
 
 const deliver = async (email: OutgoingEmail, validUntil: number) => {
   const Targets = transports();
-  if (!Targets.length) return log("email.not_configured", {});
+  if (!Targets.length) {
+    return log("email.not_configured", { missing: emailProblems() });
+  }
   if (!await withinDailyCeiling()) return log("email.daily_limit", {});
 
   let Failure: unknown = null;
@@ -279,15 +330,19 @@ const deliver = async (email: OutgoingEmail, validUntil: number) => {
       // An expired code must never be delivered (§8.4).
       if (Date.now() >= validUntil) return log("email.expired", {});
       try {
-        return await Send(email);
+        await Send(email);
+        LastDelivery = "ok";
+        return log("email.sent", {});
       } catch (error) {
         Failure = error;
       }
     }
   }
+  LastDelivery = "failing";
   log("email.failed", {
     error: (Failure as Error)?.name,
     status: (Failure as EmailError)?.status,
+    reason: (Failure as EmailError)?.reason,
   });
 };
 

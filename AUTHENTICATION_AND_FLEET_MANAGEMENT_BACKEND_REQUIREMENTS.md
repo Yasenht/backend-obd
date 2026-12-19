@@ -4,7 +4,7 @@
 |---|---|
 | Task | `AUTH-FLEET-001` — Accounts, sessions, roles and Smart Fleet Management |
 | Created | 2026-12-17 |
-| Status | `PENDING_BACKEND`: phases 0 to 6 are implemented on a branch, not deployed ([section 29](#29-backend-implementation-status-2026-12-17)) |
+| Status | `PENDING_BACKEND`: phases 0 to 6 are implemented and live since 2026-12-17 ([section 29](#29-backend-implementation-status-2026-12-17)) |
 | Audience | The project owner, who implements the server |
 | Location | Project root, as `AUTHENTICATION_AND_FLEET_MANAGEMENT_IMPLEMENTATION.md` §30.2 asks. Contents follow `Rules.md` §29.3 |
 | Base URL | The value of `HEALTH_API_BASE_URL` (all paths below are relative to it) |
@@ -2960,7 +2960,7 @@ Gaps G1 to G8 and G12 were **fixed in the app on the same day** and are not list
 
 ## 29. Backend implementation status (2026-12-17)
 
-Phases 0 to 6 are implemented on the branch `feature/auth-fleet`, following owner decisions F1 to F8 and the decision of the same day to make sign-in mandatory. **Not deployed.** App-facing details: `LOGIN_FRONTEND_GUIDE.md` and `AUTHENTICATION_AND_FLEET_FRONTEND_CHANGES.md`.
+Phases 0 to 6 are implemented on the branch `feature/auth-fleet`, following owner decisions F1 to F8 and the decision of the same day to make sign-in mandatory. Merged into `main` and live since 2026-12-17. App-facing details: `LOGIN_FRONTEND_GUIDE.md` and `AUTHENTICATION_AND_FLEET_FRONTEND_CHANGES.md`.
 
 | Part | Status |
 |---|---|
@@ -2977,6 +2977,7 @@ Differences from this document:
 | Section | Server |
 |---|---|
 | §8.3, Q1 (email) | **The owner will not buy a domain.** Codes are sent free of charge by a Google Apps Script in a Gmail account made for the app (`EMAIL_PROVIDER=google_script`, setup in `docs/email-sender/README.md`). Limit: 100 recipients a day. Brevo and Resend stay available, also as the second sender |
+| §8.4 | Without a configured sender, register, resend, change address and forgot password answer `503 SERVICE_UNAVAILABLE` instead of success. `GET health/healthz` shows the state in `email` |
 | §24 phase 6 | Switched on before old app versions are rare. They stop syncing on the day of deployment |
 | §20 `LIVE_WITHIN_SECONDS` | 150, as §13 and §15 explain, not 90 |
 | §18 `ownerAccountId` | Stored in the existing field `account` of the vehicle |
