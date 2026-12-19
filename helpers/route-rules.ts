@@ -290,22 +290,6 @@ export const RouteRules: Record<string, RouteRule> = {
   "healthAssistant.requestStatus": Assistant,
   "healthAssistant.cancelRequest": Assistant,
 
-  // Parts (SMART_VEHICLE_PARTS_BACKEND_REQUIREMENTS.md §5.1–§5.6). The
-  // vehicle is in the body or query and is checked by the handler.
-  "parts.search": Account,
-  "parts.lookup": Account,
-  "parts.fluids": Account,
-  "parts.specifications": Account,
-  "parts.recognize": Account,
-  "parts.get": Account,
-
-  // A fleet's parts stock (§5.7)
-  "fleetParts.listItems": fleet("maintenance.view"),
-  "fleetParts.createItem": fleet("maintenance.create"),
-  "fleetParts.updateItem": fleet("maintenance.create"),
-  "fleetParts.addMovement": fleet("maintenance.create"),
-  "fleetParts.listMovements": fleet("maintenance.view"),
-
   // The same assistant about a whole fleet (FL22, §16)
   "fleetAssistant.createConversation": FleetAssistant,
   "fleetAssistant.listConversations": FleetAssistant,
