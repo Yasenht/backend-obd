@@ -2,7 +2,7 @@
 
 Reply to `AUTHENTICATION_AND_FLEET_MANAGEMENT_BACKEND_REQUIREMENTS.md`. Paths, bodies, field names and codes follow that document. This file lists only what differs, what changes for existing screens, and what is not built.
 
-> **Not deployed yet.** Implemented and tested locally only. No real email was sent and no real Gemini call was made. Keep the current fallbacks until the backend team confirms deployment.
+> **Live since 2026-12-17** on `https://backend-obd.onrender.com/api`. Tested on a test machine only: no real email and no real Gemini answer has been checked yet.
 >
 > **Sign-in is mandatory** (owner decision of 2026-12-17). Build with `AUTH_REQUIRED=true`. The screens, requests and messages are in `LOGIN_FRONTEND_GUIDE.md`.
 

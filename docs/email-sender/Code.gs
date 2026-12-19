@@ -18,6 +18,11 @@ function setup() {
   console.log("Messages left today: " + MailApp.getRemainingDailyQuota());
 }
 
+/** Opening the web app's address in a browser shows that it is reachable. */
+function doGet() {
+  return answer(null);
+}
+
 function doPost(event) {
   var request;
   try {

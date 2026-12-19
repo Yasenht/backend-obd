@@ -42,6 +42,7 @@ import {
 import { buildFleetAssistantContext } from "@Helpers/fleet-assistant.ts";
 import {
   emailConfigured,
+  emailProblems,
   emailsSettled,
   sendEmail,
   setEmailTransport,
@@ -2767,13 +2768,55 @@ Deno.test({
           expect(Sent.length).toBe(2);
           expect(Posts.at(-1)).toContain("api.brevo.com");
 
+          const health = async () =>
+            (await call("GET", "/health/healthz")).data.email;
+          expect(await health()).toBe("ok");
+
+          // Pasted with quotes and from a browser with several accounts;
+          // EMAIL_PROVIDER forgotten.
+          Quota = 5;
+          Env.configuration = {
+            ...Env.getAll(),
+            EMAIL_PROVIDER: "",
+            EMAIL_FALLBACK_API_KEY: "",
+            EMAIL_FROM: "",
+            EMAIL_API_KEY: ` "${Secret}" `,
+            EMAIL_SCRIPT_URL:
+              '"https://script.google.com/macros/u/1/s/AKfy_test-1/exec"',
+          };
+          await send("f@example.test");
+          expect(Posts.at(-1)).toBe(Url);
+          expect(Sent.length).toBe(3);
+
+          // Without a sender nobody is told that a code is on its way.
+          Env.configuration = { ...Env.getAll(), EMAIL_API_KEY: "" };
+          expect(emailProblems()).toEqual(["EMAIL_API_KEY"]);
+          expect(await health()).toBe("not_configured");
+          const Newcomer = registration("no.email");
+          for (
+            const [Path, Body] of [
+              ["/auth/register", Newcomer],
+              ["/auth/password/forgot", { identifier: "boss" }],
+              ["/auth/password/forgot", { identifier: "nobody" }],
+              ["/auth/otp/resend", { challengeId: "chl_x" }],
+            ] as const
+          ) {
+            const Refused = await call("POST", Path, Body);
+            expect([Path, Refused.status, Refused.code])
+              .toEqual([Path, 503, "SERVICE_UNAVAILABLE"]);
+          }
+          expect(await AccountModel.countDocuments({ username: "no.email" }))
+            .toBe(0);
+
           // The secret goes to Google's address only.
           Env.configuration = {
             ...Env.getAll(),
             EMAIL_FALLBACK_API_KEY: "",
+            EMAIL_API_KEY: Secret,
             EMAIL_SCRIPT_URL: "https://evil.example/macros/s/x/exec",
           };
           expect(emailConfigured()).toBe(false);
+          expect(emailProblems()).toEqual(["EMAIL_SCRIPT_URL"]);
         } finally {
           globalThis.fetch = RealFetch;
           Env.configuration = Before;

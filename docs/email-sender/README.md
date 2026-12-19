@@ -28,7 +28,8 @@ Turn on 2-Step Verification for it. Whoever controls this account can read the c
    | Who has access | **Anyone** |
 
    "Anyone" lets your server reach the script. Without the secret the script refuses every request.
-6. Copy the **web app URL**. It ends with `/exec`.
+6. Copy the **web app URL**. It ends with `/exec`. (The address that ends with `/dev` does not work.)
+7. Check it: open the URL in a **private browser window**. You must see `{"ok":true}`. If Google asks you to sign in, "Who has access" is not **Anyone**: go back to step 5.
 
 ## Set up the server
 
@@ -41,7 +42,14 @@ Add these in the settings of your host (on Render: **Environment**). **Never put
 | `EMAIL_API_KEY` | The secret from step 4 |
 | `EMAIL_DAILY_LIMIT` | `90` |
 
-Restart the server. If the line `No email sender is configured` is still in its log, one of the values is missing or wrong.
+Save; the server restarts. Then open `https://<your server>/api/health/healthz` and look at `email`:
+
+| `email` | Meaning |
+|---|---|
+| `not_configured` | A value is missing or wrong. The server log names it. Registration answers `503` until then |
+| `unknown` | Ready. Nothing has been sent since the last start |
+| `ok` | The last message was handed over to Google |
+| `failing` | The last message could not be sent. See the table at the end |
 
 ## Try it
 
@@ -63,11 +71,13 @@ If 90 a day is not enough, a free Brevo account can take over when the script fa
 
 | Server log | Meaning |
 |---|---|
-| `email.not_configured` | A value is missing, or the URL is not a Google `/exec` address |
-| `email.failed`, status `403` | The secret is wrong, or the script refused the message |
-| `email.failed`, status `429` | The day's free messages are used up |
-| `email.failed`, status `200`, `401` or `404` | Google answered with a page instead of the script. Usually "Who has access" is not **Anyone**, or permission was not given in step 3 |
+| `email.not_configured` | `missing` names the setting. `EMAIL_SCRIPT_URL` is also named when it is not a Google address that ends with `/exec` |
+| `email.failed`, reason `refused` | The secret on the server is not the one from step 4 |
+| `email.failed`, reason `page` | Google answered with a page instead of the script. Repeat step 7; also check that permission was given in step 3 |
+| `email.failed`, reason `quota` | The day's free messages are used up |
+| `email.failed`, reason `failed` | Google refused to send, for example because the address does not exist |
 | `email.daily_limit` | The server's own limit of 90 was reached |
+| `email.sent`, but nothing arrives | Look in the spam folder, and in the "Sent" folder of the Gmail account |
 
 **To change the secret:** in the script, open **Project Settings → Script properties**, delete `SECRET`, run **setup** again, and put the new value on the server.
 
