@@ -1081,6 +1081,7 @@ Deno.test({
           "auth.usernameAvailability",
           "auth.verifyEmail",
           "auth.verifyRecoveryCode",
+          "garage.file",
           "healthMonitoring.getImageContent",
           "healthReports.healthz",
           "healthReports.version",
