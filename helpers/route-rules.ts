@@ -290,6 +290,12 @@ export const RouteRules: Record<string, RouteRule> = {
   "healthAssistant.requestStatus": Assistant,
   "healthAssistant.cancelRequest": Assistant,
 
+  // 3D garage models (3D_VIRTUAL_GARAGE_BACKEND_REQUIREMENTS.md). The file
+  // route checks the signature of its own link.
+  "garage.listModels": Account,
+  "garage.requestModel": Account,
+  "garage.file": Public,
+
   // The same assistant about a whole fleet (FL22, §16)
   "fleetAssistant.createConversation": FleetAssistant,
   "fleetAssistant.listConversations": FleetAssistant,
