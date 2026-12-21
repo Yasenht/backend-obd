@@ -167,6 +167,8 @@ Deno.test({
         extensions: ["KHR_draco_mesh_compression"],
       }),
       "/files/golf-mk3.glb": makeGlb({ padding: 1_200_000 }),
+      "/files/bora.glb": makeGlb({ triangles: 20 }),
+      "/files/vento.glb": makeGlb({ triangles: 30 }),
     };
     const Replies: Record<string, any> = {
       "golf/mk4-a4-1j": {
@@ -192,6 +194,19 @@ Deno.test({
         url: "https://cdn.carimagesapi.com/files/polo.glb",
         fallback: false,
       },
+      // G9: everything inside `data`.
+      "bora/1j": {
+        data: {
+          url: "https://cdn.carimagesapi.com/files/bora.glb",
+          watermarked: true,
+          fallback: false,
+        },
+      },
+      "vento/1h": {
+        url: "https://cdn.carimagesapi.com/files/vento.glb",
+        watermarked: true,
+        fallback: false,
+      },
     };
     const Generations: Record<string, any[]> = {
       golf: [
@@ -202,6 +217,8 @@ Deno.test({
       passat: [generation("b5", "B5", 1996, 2005)],
       polo: [generation("9n", "9N", 2001, 2009)],
       jetta: [generation("a5", "A5", 2005, 2010)],
+      bora: [generation("1j", "1J", 1998, 2005)],
+      vento: [generation("1h", "1H", 1992, 1998)],
     };
     let Status: Record<string, number> = {};
 
@@ -253,10 +270,12 @@ Deno.test({
         Path,
       );
       if (Detail) {
-        return json({
+        const Body = {
           slug: Detail[1],
           generations: Generations[Detail[1]] ?? [],
-        });
+        };
+        // G9: one model answers inside `data`.
+        return json(Detail[1] === "bora" ? { data: Body } : Body);
       }
       const Model =
         /^\/api\/v1\/vehicles\/volkswagen\/([a-z]+\/[a-z0-9-]+)\/model$/
@@ -268,7 +287,10 @@ Deno.test({
     const Logs: string[] = [];
     const RealWarn = console.warn;
     const RealError = console.error;
+    const RealInfo = console.info;
     console.warn = (...args: unknown[]) =>
+      Logs.push(args.map(String).join(" "));
+    console.info = (...args: unknown[]) =>
       Logs.push(args.map(String).join(" "));
     console.error = (...args: unknown[]) =>
       Logs.push(args.map(String).join(" "));
@@ -332,6 +354,16 @@ Deno.test({
       };
     };
     const Golf = "make=Volkswagen&model=Golf&year=1999&bodyType=hatchback";
+    /** The parsed log lines of one event, newest last. */
+    const events = (name: string): any[] =>
+      Logs.flatMap((line) => {
+        try {
+          const Parsed: any = JSON.parse(line);
+          return Parsed?.event === name ? [Parsed] : [];
+        } catch {
+          return [];
+        }
+      });
 
     try {
       await t.step(
@@ -341,6 +373,18 @@ Deno.test({
           expect(Off.status).toBe(200);
           expect(Off.data).toEqual({ models: [] });
           expect(Calls.length).toBe(0);
+          // G10: the reason is in the log.
+          expect(events("garage.models.list").at(-1)).toEqual({
+            event: "garage.models.list",
+            make: "Volkswagen",
+            model: "Golf",
+            year: 1999,
+            returned: 0,
+            fromProvider: 0,
+            ms: expect.any(Number),
+            skipped: "disabled",
+            cached: false,
+          });
           expect((await call(null, "GET", `/garage/models/?${Golf}`)).status)
             .toBe(401);
           expect((await models("model=Golf")).field).toBe("make");
@@ -419,6 +463,12 @@ Deno.test({
         const Bytes = new Uint8Array(await Answer.arrayBuffer());
         expect(Answer.status).toBe(200);
         expect(Bytes).toEqual(Glb);
+        expect(events("garage.file").at(-1)).toEqual({
+          event: "garage.file",
+          modelId: "carimages-volkswagen-golf-mk4-a4-1j",
+          status: 200,
+          bytes: Glb.byteLength,
+        });
         expect(Answer.headers.get("content-type")).toBe("model/gltf-binary");
         expect(Answer.headers.get("content-length")).toBe(
           String(Glb.byteLength),
@@ -432,6 +482,7 @@ Deno.test({
             return r.status;
           }),
         ).toBe(403);
+        expect(events("garage.file").at(-1)).toMatchObject({ status: 403 });
         const Url = new URL(First.url);
         const Parts = Url.pathname.split("/");
         expect(
@@ -493,6 +544,17 @@ Deno.test({
             (await models(`make=Volkswagen&${query}`)).data.models;
           // The closest generation is a placeholder.
           expect(await none("model=Golf&year=2008")).toEqual([]);
+          // G10: the reply's field names and flags, never its links.
+          expect(events("carimages.no_model").at(-1)).toEqual({
+            event: "carimages.no_model",
+            reason: "fallback",
+            status: 200,
+            fields: ["fallback", "watermarked"],
+            dataFields: null,
+            fallback: true,
+            watermarked: true,
+            links: 0,
+          });
           const Before = Calls.length;
           expect(await none("model=Golf&year=2008")).toEqual([]);
           expect(Calls.length).toBe(Before);
@@ -508,6 +570,53 @@ Deno.test({
           );
         },
       );
+
+      await t.step(
+        "G9 and G8: a reply inside data; our catalogue's names",
+        async () => {
+          const Answer = await models("make=volkswagen&model=BORA&year=2000");
+          expect(Answer.data.models.length).toBe(1);
+          expect(Answer.data.models[0]).toMatchObject({
+            id: "carimages-volkswagen-bora-1j",
+            sha256: await sha256Bytes(Files["/files/bora.glb"]),
+            coverage: { kind: "vehicle", make: "volkswagen", model: "BORA" },
+            provider: { watermarked: true, placeholder: false },
+          });
+          expect(events("garage.models.list").at(-1)).toMatchObject({
+            make: "volkswagen",
+            model: "BORA",
+            year: 2000,
+            returned: 1,
+            fromProvider: 1,
+            skipped: null,
+            cached: false,
+          });
+          expect(events("garage.models.provider").map((line) => line.step))
+            .toEqual(expect.arrayContaining(["generations", "model", "file"]));
+        },
+      );
+
+      await t.step("G11: a provider error is not kept as none", async () => {
+        const Vento = "make=Volkswagen&model=Vento&year=1995";
+        Status = { "/vehicles/volkswagen/vento": 500 };
+        expect((await models(Vento)).data.models).toEqual([]);
+        expect(events("garage.models.list").at(-1)).toMatchObject({
+          returned: 0,
+          skipped: "provider_unavailable",
+        });
+        Status = {};
+        // Asked again at once, not 24 hours later.
+        const Again = await models(Vento);
+        expect(Again.data.models.length).toBe(1);
+        expect(Again.data.models[0].id).toBe("carimages-volkswagen-vento-1h");
+        // And then answered from the cache.
+        const Before = Calls.length;
+        expect((await models(Vento)).data.models.length).toBe(1);
+        expect(Calls.length).toBe(Before);
+        expect(events("garage.models.list").at(-1)).toMatchObject({
+          cached: true,
+        });
+      });
 
       await t.step("storage limit", async () => {
         enable({ CARIMAGES_STORAGE_LIMIT_MB: "1" });
@@ -627,10 +736,19 @@ Deno.test({
           expect(Text).not.toContain(Key);
           expect(Text).not.toContain(Secret);
         }
+        // G10: no token, signature, link or user in the log either.
+        const Logged = Logs.join("\n");
+        for (const Header of Object.values(Tokens)) {
+          expect(Logged).not.toContain(Header.Authorization.slice(7));
+        }
+        expect(Logged).not.toContain("sig=");
+        expect(Logged).not.toContain("cdn.carimagesapi.com");
+        for (const Id of AccountIds) expect(Logged).not.toContain(Id);
       });
     } finally {
       console.warn = RealWarn;
       console.error = RealError;
+      console.info = RealInfo;
       globalThis.fetch = RealFetch;
       await Server.end();
       await Mongo.stop();

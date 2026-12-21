@@ -19,9 +19,10 @@ import {
 import {
   cachedCall,
   callProvider,
+  carimagesBlocked,
   carimagesConfig,
-  carimagesReady,
   downloadFile,
+  logStep,
   ProviderId,
   providerUrlsIn,
 } from "@Helpers/carimages.ts";
@@ -58,6 +59,40 @@ const log = (event: string, details: Record<string, unknown> = {}) =>
 
 const listOf = (json: any): any[] =>
   Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : [];
+
+/** Generations at the top level, or inside `data`. */
+const generationsOf = (json: any): any[] =>
+  Array.isArray(json?.generations)
+    ? json.generations
+    : Array.isArray(json?.data?.generations)
+    ? json.data.generations
+    : [];
+
+/**
+ * The part of a 3D reply that holds the flags: the top level, or `data`
+ * when only `data` has them. The docs show no example (§5).
+ */
+const flagsOf = (json: any) =>
+  json && typeof json === "object" && "fallback" in json
+    ? json
+    : json?.data && typeof json.data === "object" &&
+        !Array.isArray(json.data) && "fallback" in json.data
+    ? json.data
+    : json;
+
+/** A flag for the log: its value when plain, else only its type. */
+const flagForLog = (value: unknown) =>
+  value === null || ["boolean", "number"].includes(typeof value)
+    ? value
+    : typeof value === "string"
+    ? `string(${value.length})`
+    : typeof value;
+
+/** Field names only, never values: they may hold signed links. */
+const fieldNames = (value: any) =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? Object.keys(value).slice(0, 30)
+    : null;
 
 const slugOf = (item: any) =>
   typeof item?.slug === "string" && /^[a-z0-9-]{1,80}$/i.test(item.slug)
@@ -220,11 +255,20 @@ export const readFile = async (modelId: string, version: string) => {
 
 /* The 3D model of one provider generation (§6 steps 5–7) ------------------- */
 
+/**
+ * `transient`: the provider could not be asked or did not answer, so the
+ * outcome says nothing about this car and must not be remembered (G11).
+ */
+interface Fetched {
+  record: any | null;
+  transient: boolean;
+}
+
 const fetchModel = async (
   make: any,
   model: any,
   generation: any,
-): Promise<any | null> => {
+): Promise<Fetched> => {
   const ModelId = safeId([make.slug, model.slug, generation.slug]);
   const Stored: any = await GarageModelModel.collection.find(
     { modelId: ModelId } as any,
@@ -232,7 +276,10 @@ const fetchModel = async (
   if (
     Stored &&
     Date.now() - new Date(Stored.provider.fetchedAt).getTime() < RecheckMs
-  ) return Stored;
+  ) {
+    logStep({ step: "model", status: 200, cached: true });
+    return { record: Stored, transient: false };
+  }
 
   const Answer = await callProvider(
     "model",
@@ -240,38 +287,45 @@ const fetchModel = async (
     { secretInQuery: true },
   );
   // Provider unavailable: what we already hold is still valid.
-  if (!Answer) return Stored ?? null;
+  if (!Answer) return { record: Stored ?? null, transient: true };
 
   const Json = Answer.json;
-  // §6 step 5: a fallback, or flags that cannot be read, is a fallback.
-  if (Answer.status !== 200 || Json?.fallback !== false) {
-    log("carimages.no_model", {
-      reason: Answer.status !== 200 ? "status" : "fallback",
-    });
-    return null;
-  }
+  const Flags = flagsOf(Json);
   const Urls = [...providerUrlsIn(Json)];
-  if (Urls.length !== 1) {
-    log("carimages.no_model", { reason: "url", found: Urls.length });
-    return null;
-  }
+  const refuse = (reason: string) => {
+    // The shape of the reply, without values, to confirm its field names.
+    log("carimages.no_model", {
+      reason,
+      status: Answer.status,
+      fields: fieldNames(Json),
+      dataFields: fieldNames(Json?.data),
+      fallback: flagForLog(Flags?.fallback),
+      watermarked: flagForLog(Flags?.watermarked),
+      links: Urls.length,
+    });
+    return { record: null, transient: false };
+  };
+  // §6 step 5: a fallback, or flags that cannot be read, is a fallback.
+  if (Answer.status !== 200) return refuse("status");
+  if (Flags?.fallback !== false) return refuse("fallback");
+  if (Urls.length !== 1) return refuse("url");
 
   const Bytes = await downloadFile(Urls[0]);
   if (!Bytes) {
     log("carimages.no_model", { reason: "download" });
-    return Stored ?? null;
+    return { record: Stored ?? null, transient: true };
   }
   const Check = inspectGlb(Bytes);
   if (!Check.ok) {
     log("carimages.no_model", { reason: Check.reason });
-    return null;
+    return { record: null, transient: false };
   }
   const Sha = await sha256Bytes(Bytes);
 
   const Fields = {
     fetchedAt: new Date(),
     // A missing flag is shown as a watermark: never promise a clean model.
-    watermarked: Json.watermarked !== false,
+    watermarked: Flags.watermarked !== false,
   };
   if (Stored?.sha256 === Sha) {
     await GarageModelModel.collection.updateOne({ _id: Stored._id }, {
@@ -281,13 +335,16 @@ const fetchModel = async (
         updatedAt: new Date(),
       },
     });
-    return { ...Stored, provider: { ...Stored.provider, ...Fields } };
+    return {
+      record: { ...Stored, provider: { ...Stored.provider, ...Fields } },
+      transient: false,
+    };
   }
 
   const Limit = carimagesConfig().storageLimitBytes;
   if ((await usedStorage()) + Bytes.byteLength > Limit) {
     log("carimages.storage_full", { limitBytes: Limit });
-    return Stored ?? null;
+    return { record: Stored ?? null, transient: false };
   }
 
   const Record = {
@@ -332,15 +389,30 @@ const fetchModel = async (
   await storeVersion(Record, Bytes);
   // One path per version; the older file is no longer offered.
   if (Stored) await deleteVersion(Stored.modelId, Stored.version);
-  return Record;
+  return { record: Record, transient: false };
 };
 
-/** The provider candidate for one vehicle, or null (§6, §11). */
-export const providerCandidate = async (query: GarageQuery) => {
-  if (!carimagesReady() || await purgeEndedSubscription()) return null;
+export interface ProviderOutcome {
+  candidate: { record: any; exact: boolean } | null;
+  /** Why the provider was not asked or did not answer; null otherwise. */
+  skipped: string | null;
+  /** Answered from the per-query cache. */
+  cached: boolean;
+}
 
+/** The provider candidate for one vehicle (§6, §11), and how it went. */
+export const providerCandidate = async (
+  query: GarageQuery,
+): Promise<ProviderOutcome> => {
+  const Blocked = carimagesBlocked();
+  if (Blocked) return { candidate: null, skipped: Blocked, cached: false };
+  if (await purgeEndedSubscription()) {
+    return { candidate: null, skipped: "subscription_ended", cached: false };
+  }
+
+  // `v2`: answers kept before G11 may hold a provider error as "none".
   const QueryHash = await sha256Hex(
-    `query|${
+    `query|v2|${
       JSON.stringify([
         nameKey(query.make),
         nameKey(query.model),
@@ -356,14 +428,27 @@ export const providerCandidate = async (query: GarageQuery) => {
     expiresAt: { $gt: new Date() },
   });
   if (Cached) {
-    if (!Cached.result) return null;
+    if (!Cached.result) return { candidate: null, skipped: null, cached: true };
     const Record: any = await GarageModelModel.collection.findOne({
       modelId: Cached.result.modelId,
     });
-    if (Record) return { record: Record, exact: Cached.result.exact };
+    if (Record) {
+      return {
+        candidate: { record: Record, exact: Cached.result.exact },
+        skipped: null,
+        cached: true,
+      };
+    }
   }
 
-  const Found = await resolve(query);
+  const { found: Found, transient } = await resolve(query);
+  const Outcome = {
+    candidate: Found,
+    skipped: transient ? "provider_unavailable" : null,
+    cached: false,
+  };
+  // G11: "none" is kept only when the provider really said so.
+  if (!Found && transient) return Outcome;
   const Now = new Date();
   await ProviderLookupModel.collection.updateOne(
     { provider: ProviderId, queryHash: QueryHash },
@@ -380,40 +465,54 @@ export const providerCandidate = async (query: GarageQuery) => {
     },
     { upsert: true },
   );
-  return Found;
+  return Outcome;
 };
 
-const resolve = async (query: GarageQuery) => {
+const resolve = async (
+  query: GarageQuery,
+): Promise<
+  { found: { record: any; exact: boolean } | null; transient: boolean }
+> => {
+  const None = { found: null, transient: false };
+  const Unavailable = { found: null, transient: true };
   const Map = await reviewedMap(query);
 
   const Makes = await cachedCall("makes", "/api/v1/makes");
+  if (!Makes) return Unavailable;
   const Make = Map
-    ? listOf(Makes?.json).find((item) => item?.slug === Map.providerMake)
-    : byName(listOf(Makes?.json), query.make);
-  if (!Make) return null;
+    ? listOf(Makes.json).find((item) => item?.slug === Map.providerMake)
+    : byName(listOf(Makes.json), query.make);
+  if (!Make) return None;
 
   const Models = await cachedCall(
     "models",
     `/api/v1/makes/${Make.slug}/models`,
   );
+  if (!Models) return Unavailable;
   const Model = Map
-    ? listOf(Models?.json).find((item) => item?.slug === Map.providerModel)
-    : byName(listOf(Models?.json), query.model);
-  if (!Model) return null;
+    ? listOf(Models.json).find((item) => item?.slug === Map.providerModel)
+    : byName(listOf(Models.json), query.model);
+  if (!Model) return None;
 
   const Detail = await cachedCall(
     "generations",
     `/api/v1/makes/${Make.slug}/models/${Model.slug}`,
   );
+  if (!Detail) return Unavailable;
   const Chosen = chooseGeneration(
-    Array.isArray(Detail?.json?.generations) ? Detail.json.generations : [],
+    generationsOf(Detail.json),
     query,
     Map?.providerGeneration ?? null,
   );
-  if (!Chosen) return null;
+  if (!Chosen) return None;
 
-  const Record = await fetchModel(Make, Model, Chosen.generation);
-  return Record ? { record: Record, exact: Chosen.exact } : null;
+  const Fetched = await fetchModel(Make, Model, Chosen.generation);
+  return {
+    found: Fetched.record
+      ? { record: Fetched.record, exact: Chosen.exact }
+      : null,
+    transient: Fetched.transient,
+  };
 };
 
 /* Answers (§3) -------------------------------------------------------------- */
@@ -468,7 +567,12 @@ export const verifyFileSignature = async (
 export const presentModel = async (
   ctx: any,
   record: any,
-  options: { exact?: boolean; generationId?: string | null } = {},
+  options: {
+    exact?: boolean;
+    generationId?: string | null;
+    /** G8: our catalogue's names, as the app sent them. */
+    names?: { make: string; model: string };
+  } = {},
 ) => {
   const Link = await signFileUrl(ctx, record);
   const Base = {
@@ -480,6 +584,7 @@ export const presentModel = async (
     sha256: record.sha256,
     coverage: {
       ...record.coverage,
+      ...(options.names ?? {}),
       // Our catalogue id only when the reviewed map named this generation.
       ...(options.exact && options.generationId
         ? { generationId: options.generationId }

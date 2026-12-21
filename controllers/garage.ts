@@ -5,7 +5,9 @@
  * G1–G6).
  *
  * The list and the requests need a signed-in user. The query carries no VIN,
- * vehicle id or user data, and nothing of it is logged. A provider problem
+ * vehicle id or user data. One log line per list, provider step and file
+ * (verification file §6, owner decision G10 A) carries the make, model and
+ * year, never a token, key, secret, signature or user id. A provider problem
  * never turns into an error for the app: the list is then just shorter.
  * Files are served from this host through signed, expiring links.
  */
@@ -23,7 +25,7 @@ import {
 } from "@Models/garage.ts";
 import { ensureFleetIndexes } from "@Models/fleet.ts";
 import { callerOf, guard } from "@Helpers/access-guard.ts";
-import { answer, problem, readBody } from "@Helpers/envelope.ts";
+import { answer, Problem, problem, readBody } from "@Helpers/envelope.ts";
 import { onceOnly } from "@Helpers/fleet-service.ts";
 import { enforce } from "@Helpers/rate-limits.ts";
 import { sha256Hex } from "@Helpers/health.ts";
@@ -43,6 +45,9 @@ const DaySeconds = 24 * HourSeconds;
 const MaxModels = 20;
 
 const invalid = (field: string) => problem(422, "INVALID_REQUEST", { field });
+
+const logLine = (event: string, details: Record<string, unknown>) =>
+  console.info(JSON.stringify({ event, ...details }));
 
 /** The query of §3, from a URL or a body; every value is text. */
 const readQuery = (read: (name: string) => unknown): GarageQuery => {
@@ -72,6 +77,41 @@ const readQuery = (read: (name: string) => unknown): GarageQuery => {
   };
 };
 
+/** §4, §7: one stored version, by a signed link. 403 when it expired. */
+const serveFile = async (ctx: any) => {
+  const ModelId = String(ctx.router.params.modelId ?? "");
+  const File = /^([A-Za-z0-9_.-]{1,40})\.glb$/.exec(
+    String(ctx.router.params.file ?? ""),
+  );
+  const Params = ctx.router.request.url.searchParams as URLSearchParams;
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(ModelId) || !File) {
+    throw problem(404, "NOT_FOUND");
+  }
+  const Valid = await verifyFileSignature(
+    ModelId,
+    File[1],
+    Params.get("expires") ?? "",
+    Params.get("sig") ?? "",
+  );
+  if (!Valid) throw problem(403, "FORBIDDEN");
+
+  const Found = await readFile(ModelId, File[1]);
+  // A version that was replaced or withdrawn: the app asks again.
+  if (!Found) throw problem(410, "NOT_FOUND");
+
+  const Remaining = Number(Params.get("expires")) - Date.now() / 1000;
+  logLine("garage.file", {
+    modelId: ModelId,
+    status: 200,
+    bytes: Found.bytes.byteLength,
+  });
+  return RawResponse.body(Found.bytes, "model/gltf-binary")
+    .header("Content-Length", String(Found.bytes.byteLength))
+    .header("Cache-Control", `private, max-age=${Math.floor(Remaining)}`)
+    .header("X-Content-Type-Options", "nosniff")
+    .header("ETag", `"${Found.record.sha256}"`);
+};
+
 @Controller("/garage/", {
   name: "garage",
   middlewares: [
@@ -96,22 +136,35 @@ export default class GarageController extends BaseController {
       });
       const Params = ctx.router.request.url.searchParams as URLSearchParams;
       const Query = readQuery((name) => Params.get(name));
+      const Started = Date.now();
 
       const Models: any[] = [];
       for (const Record of await ownModels(Query)) {
         Models.push(await presentModel(ctx, Record));
       }
-      const Candidate = await providerCandidate(Query);
+      const Outcome = await providerCandidate(Query);
+      const Candidate = Outcome.candidate;
       if (Candidate) {
         Models.push(
           await presentModel(ctx, Candidate.record, {
             exact: Candidate.exact,
             generationId: Query.generationId,
+            names: { make: Query.make, model: Query.model },
           }),
         );
       }
 
       const Data = { models: Models.slice(0, MaxModels) };
+      logLine("garage.models.list", {
+        make: Query.make,
+        model: Query.model,
+        year: Query.year,
+        returned: Data.models.length,
+        fromProvider: Candidate ? 1 : 0,
+        ms: Date.now() - Started,
+        skipped: Outcome.skipped,
+        cached: Outcome.cached,
+      });
       // Links are stable for half their life, so the ETag is too (§10).
       const Tag = `"${(await sha256Hex(JSON.stringify(Data))).slice(0, 32)}"`;
       const MaxAge = Math.max(
@@ -186,36 +239,25 @@ export default class GarageController extends BaseController {
     });
   }
 
-  /** §4, §7: one stored version, by a signed link. 403 when it expired. */
+  /** §4, §7: the file, with one log line per answer (G10). */
   @Get("/files/:modelId/:file")
   public file(_route: IRoute) {
     return answer(async (ctx) => {
-      const ModelId = String(ctx.router.params.modelId ?? "");
-      const File = /^([A-Za-z0-9_.-]{1,40})\.glb$/.exec(
-        String(ctx.router.params.file ?? ""),
-      );
-      const Params = ctx.router.request.url.searchParams as URLSearchParams;
-      if (!/^[A-Za-z0-9_-]{1,80}$/.test(ModelId) || !File) {
-        throw problem(404, "NOT_FOUND");
+      try {
+        return await serveFile(ctx);
+      } catch (error) {
+        if (error instanceof Problem) {
+          logLine("garage.file", {
+            modelId: /^[A-Za-z0-9_-]{1,80}$/.test(
+                String(ctx.router.params.modelId ?? ""),
+              )
+              ? ctx.router.params.modelId
+              : null,
+            status: error.status,
+          });
+        }
+        throw error;
       }
-      const Valid = await verifyFileSignature(
-        ModelId,
-        File[1],
-        Params.get("expires") ?? "",
-        Params.get("sig") ?? "",
-      );
-      if (!Valid) throw problem(403, "FORBIDDEN");
-
-      const Found = await readFile(ModelId, File[1]);
-      // A version that was replaced or withdrawn: the app asks again.
-      if (!Found) throw problem(410, "NOT_FOUND");
-
-      const Remaining = Number(Params.get("expires")) - Date.now() / 1000;
-      return RawResponse.body(Found.bytes, "model/gltf-binary")
-        .header("Content-Length", String(Found.bytes.byteLength))
-        .header("Cache-Control", `private, max-age=${Math.floor(Remaining)}`)
-        .header("X-Content-Type-Options", "nosniff")
-        .header("ETag", `"${Found.record.sha256}"`);
     });
   }
 }
