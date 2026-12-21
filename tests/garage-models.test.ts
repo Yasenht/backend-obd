@@ -185,7 +185,9 @@ Deno.test({
         },
       },
       model: {
-        glb: `https://carimagesapi.com/files/${slug}.glb`,
+        // The file link is the 3D route itself, on the API host.
+        glb:
+          `https://carimagesapi.com/api/v1/vehicles/volkswagen/${slug}/53i/model?redirect=1`,
         format: "glb",
         mime: "model/gltf-binary",
         watermarked: true,
@@ -279,8 +281,12 @@ Deno.test({
           }),
         );
       }
-      // The real reply links the file on the API host itself.
-      if (Url.hostname === "cdn.carimagesapi.com" || Files[Path]) {
+      const Sent = new Headers(init?.headers);
+      if (Url.hostname === "cdn.carimagesapi.com") {
+        // A signed CDN link: credentials must never reach it.
+        if (Url.searchParams.has("api_key") || Sent.has("x-api-secret")) {
+          return json({ error: "credentials sent to the CDN" }, 400);
+        }
         const Bytes = Files[Path];
         return Promise.resolve(
           Bytes
@@ -316,6 +322,24 @@ Deno.test({
       const Model =
         /^\/api\/v1\/vehicles\/volkswagen\/([a-z]+\/[a-z0-9-]+)\/model$/
           .exec(Path);
+      // As the real API: the file link wants the key and the secret, then
+      // redirects to a signed CDN link.
+      if (Model && Url.searchParams.get("redirect") === "1") {
+        if (
+          Url.searchParams.get("api_key") !== Key ||
+          Sent.get("x-api-secret") !== Secret
+        ) return json({ error: "unauthorized" }, 401);
+        const Slug = Model[1].split("/")[0];
+        return Promise.resolve(
+          new Response(null, {
+            status: 302,
+            headers: {
+              Location:
+                `https://cdn.carimagesapi.com/files/${Slug}.glb?expires=1&sig=x`,
+            },
+          }),
+        );
+      }
       if (Model && Replies[Model[1]]) return json(Replies[Model[1]]);
       return json({ error: "not found" }, 404);
     }) as typeof fetch;
@@ -656,6 +680,30 @@ Deno.test({
             placeholder: false,
           },
         });
+        // The link hop carried the key and the secret; the CDN hop neither.
+        const Hops = Calls.filter((url) =>
+          url.pathname.includes("corrado") &&
+          (url.searchParams.get("redirect") === "1" ||
+            url.hostname === "cdn.carimagesapi.com")
+        );
+        expect(
+          Hops.map((url) => [url.hostname, url.searchParams.has("api_key")]),
+        )
+          .toEqual([["carimagesapi.com", true], [
+            "cdn.carimagesapi.com",
+            false,
+          ]]);
+        expect(
+          events("garage.models.provider")
+            .filter((line) => line.step.startsWith("file"))
+            .slice(-2)
+            .map((line) => [line.step, line.status]),
+        ).toEqual([["file_link", 302], ["file", 200]]);
+        expect(
+          await ProviderUsageModel.collection.countDocuments({
+            endpoint: "file_link",
+          }),
+        ).toBe(1);
         // A placeholder in the same shape is still refused.
         expect(
           (await models("make=Volkswagen&model=Scirocco&year=1990")).data

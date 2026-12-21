@@ -364,6 +364,11 @@ export const cachedCall = async (
 /**
  * Downloads a model file. HTTPS on the provider's hosts only, including
  * every redirect, and at most `MaxFileBytes`.
+ *
+ * The 3D reply links the file on the API host itself (`model.glb`, seen
+ * 2026-12-21). That host wants the key and the secret, as for a REST call,
+ * then redirects to a signed CDN link, which gets neither. That first hop
+ * counts against the monthly budget (`file_link`); the CDN download does not.
  */
 export const downloadFile = async (raw: string) => {
   let Url: URL;
@@ -382,32 +387,46 @@ export const downloadFile = async (raw: string) => {
       });
       return null;
     }
+    const OnApi = Url.hostname === ApiHost;
+    const Step = OnApi ? "file_link" : "file";
+    const Target = new URL(Url);
+    const Headers: Record<string, string> = {};
+    if (OnApi) {
+      const Config = carimagesConfig();
+      if (!Target.searchParams.has("api_key")) {
+        Target.searchParams.set("api_key", Config.key);
+      }
+      Headers["X-Api-Secret"] = Config.secret;
+    }
     let Answer: Response;
     const Started = Date.now();
     try {
-      Answer = await fetch(Url, {
+      Answer = await fetch(Target, {
+        headers: Headers,
         redirect: "manual",
         signal: AbortSignal.timeout(TimeoutMs),
       });
     } catch {
-      await recordUsage("file", 0);
-      logStep({ step: "file", status: 0, ms: Date.now() - Started });
+      await recordUsage(Step, 0);
+      logStep({ step: Step, status: 0, ms: Date.now() - Started });
       return null;
     }
     logStep({
-      step: "file",
+      step: Step,
       status: Answer.status,
       ms: Date.now() - Started,
       cached: false,
     });
     if (Answer.status >= 300 && Answer.status < 400) {
       await Answer.body?.cancel();
+      if (OnApi) await recordUsage(Step, Answer.status);
       const Next = Answer.headers.get("location");
       if (!Next) return null;
+      // Resolved against the link without the key, so the key never travels.
       Url = new URL(Next, Url);
       continue;
     }
-    await recordUsage("file", Answer.status);
+    await recordUsage(Step, Answer.status);
     if (Answer.status !== 200) {
       await Answer.body?.cancel();
       return null;
