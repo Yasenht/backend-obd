@@ -263,3 +263,20 @@ The first tests in the app after §10 was deployed (BMW 3 Series 2022, Hyundai A
 - Generations may have no `name` and no `body_type`. Then `provider.generation` is the slug and `coverage.bodyType` is `null`. The app's matcher then says `bodyTypeUnknown`, which is not a reason to drop the record.
 - Answers kept before this fix are ignored, so the cars already tested are asked again.
 - A refused reply now also logs `modelFields` and `vehicleFields`. A download that leaves the provider's hosts logs `carimages.download_refused` with the host only.
+
+## 12. The model file (2026-12-21)
+
+After §11 was deployed, the Hyundai Accent's model was accepted, but its download answered `401`. `model.glb` is not a file on the CDN: it is the 3D route itself (`…/model?redirect=1`) on `carimagesapi.com`. A check without links or keys in its output showed:
+
+| Request | Answer |
+|---|---|
+| The link, no credentials | `401` |
+| The link with `api_key` and the `X-Api-Secret` header | `302` to `cdn.carimagesapi.com`, signed (`expires`, `sig`) |
+| That CDN link, no credentials | `200`, `model/gltf-binary`, 1.67 MB, glTF 2.0, about 9,000 triangles, no Draco or KTX2, no external files |
+
+Since branch `fix/garage-model-download` the server sends the key and secret on that first hop only, never to the CDN. It counts the hop against the monthly budget (`step: "file_link"` in the log); the CDN download does not. One new car generation therefore costs about 5 provider requests the first time (makes, models, generations, model, file link), and almost none afterwards.
+
+**Nothing changes for the app.** The record keeps the §3 shape, and the file still comes from our own host. Two values the app will see for CarImagesAPI cars:
+
+- `provider.generation` may be the provider's slug, for example `hc-yc-2017-2022`, because the catalogue has no display name for some generations. If the app shows it as a label, it may prefer its own generation name.
+- `coverage.bodyType` may be `null`, because the catalogue has no body type for some generations. Your matcher then notes `bodyTypeUnknown` and still says «تطابق الجيل» when the year is in range.
