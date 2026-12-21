@@ -169,7 +169,29 @@ Deno.test({
       "/files/golf-mk3.glb": makeGlb({ padding: 1_200_000 }),
       "/files/bora.glb": makeGlb({ triangles: 20 }),
       "/files/vento.glb": makeGlb({ triangles: 30 }),
+      "/files/corrado.glb": makeGlb({ triangles: 40 }),
     };
+    /** The real 3D reply, as CarImagesAPI sent it on 2026-12-21. */
+    const realReply = (slug: string, fallback: boolean) => ({
+      vehicle: {
+        make: { slug: "volkswagen", name: "Volkswagen" },
+        model: { slug, name: slug },
+        generation: {
+          slug: "53i",
+          name: null,
+          year_start: 1988,
+          year_end: 1995,
+          body_type: null,
+        },
+      },
+      model: {
+        glb: `https://carimagesapi.com/files/${slug}.glb`,
+        format: "glb",
+        mime: "model/gltf-binary",
+        watermarked: true,
+        fallback,
+      },
+    });
     const Replies: Record<string, any> = {
       "golf/mk4-a4-1j": {
         model: {
@@ -202,6 +224,8 @@ Deno.test({
           fallback: false,
         },
       },
+      "corrado/53i": realReply("corrado", false),
+      "scirocco/53i": realReply("scirocco", true),
       "vento/1h": {
         url: "https://cdn.carimagesapi.com/files/vento.glb",
         watermarked: true,
@@ -219,6 +243,17 @@ Deno.test({
       jetta: [generation("a5", "A5", 2005, 2010)],
       bora: [generation("1j", "1J", 1998, 2005)],
       vento: [generation("1h", "1H", 1992, 1998)],
+      // As the real catalogue: no name, no body type.
+      corrado: [{
+        ...generation("53i", "", 1988, 1995),
+        name: null,
+        body_type: null,
+      }],
+      scirocco: [{
+        ...generation("53i", "", 1988, 1995),
+        name: null,
+        body_type: null,
+      }],
     };
     let Status: Record<string, number> = {};
 
@@ -244,7 +279,8 @@ Deno.test({
           }),
         );
       }
-      if (Url.hostname === "cdn.carimagesapi.com") {
+      // The real reply links the file on the API host itself.
+      if (Url.hostname === "cdn.carimagesapi.com" || Files[Path]) {
         const Bytes = Files[Path];
         return Promise.resolve(
           Bytes
@@ -551,6 +587,8 @@ Deno.test({
             status: 200,
             fields: ["fallback", "watermarked"],
             dataFields: null,
+            modelFields: null,
+            vehicleFields: null,
             fallback: true,
             watermarked: true,
             links: 0,
@@ -595,6 +633,42 @@ Deno.test({
             .toEqual(expect.arrayContaining(["generations", "model", "file"]));
         },
       );
+
+      await t.step("G9b: the real reply, flags inside model", async () => {
+        const Answer = await models(
+          "make=Volkswagen&model=Corrado&year=1990&bodyType=coupe",
+        );
+        expect(Answer.data.models.length).toBe(1);
+        expect(Answer.data.models[0]).toMatchObject({
+          id: "carimages-volkswagen-corrado-53i",
+          sizeBytes: Files["/files/corrado.glb"].byteLength,
+          sha256: await sha256Bytes(Files["/files/corrado.glb"]),
+          coverage: {
+            make: "Volkswagen",
+            model: "Corrado",
+            yearFrom: 1988,
+            yearTo: 1995,
+            bodyType: null,
+          },
+          provider: {
+            generation: "53i",
+            watermarked: true,
+            placeholder: false,
+          },
+        });
+        // A placeholder in the same shape is still refused.
+        expect(
+          (await models("make=Volkswagen&model=Scirocco&year=1990")).data
+            .models,
+        ).toEqual([]);
+        expect(events("carimages.no_model").at(-1)).toMatchObject({
+          reason: "fallback",
+          fields: ["vehicle", "model"],
+          modelFields: ["glb", "format", "mime", "watermarked", "fallback"],
+          fallback: true,
+          links: 1,
+        });
+      });
 
       await t.step("G11: a provider error is not kept as none", async () => {
         const Vento = "make=Volkswagen&model=Vento&year=1995";

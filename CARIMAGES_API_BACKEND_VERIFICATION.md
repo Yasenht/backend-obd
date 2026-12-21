@@ -245,3 +245,21 @@ The same line is printed in the run log as `GarageModelRemote: …`. Release bui
 **Checked with your tool.** `check_catalog.mjs` was run unchanged against the server behind local HTTPS, with a stand-in CarImagesAPI. With the flags at the top level, inside `data`, with the generations inside `data`, and with the provider spelling the make "Mercedes": `Result: 0 FAIL` and `app match: generation`. The two WARN lines are expected: `lengthMetres` is never sent (the provider does not give it), and `coverage.generationId` is sent only for generations a person has mapped.
 
 **Still open (§9):** the tool's output for the six cars, and one real 3D reply. After this branch is deployed, one test in the app is enough: the `carimages.no_model` line, if any, shows the real field names.
+
+## 11. The real 3D reply (2026-12-21)
+
+The first tests in the app after §10 was deployed (BMW 3 Series 2022, Hyundai Accent 2020) were still refused, and the new log line showed why: the reply has only `vehicle` and `model` at the top level. One request for the Hyundai Accent (generation `hc-yc-2017-2022`), printed without links or keys, gave this shape:
+
+```text
+{
+  "vehicle": { "make": {slug, name}, "model": {slug, name},
+               "generation": {slug, "name": null, "year_start": 2017, "year_end": 2022, "body_type": null} },
+  "model":   { "glb": <link on carimagesapi.com>, "format", "mime", "watermarked": true, "fallback": false }
+}
+```
+
+- The flags are inside `model`. Since branch `fix/garage-model-flags` the server reads them there (also inside `data` or `vehicle`). The rule is unchanged: only `fallback: false` is offered.
+- The model link is `model.glb`, on `carimagesapi.com` itself; the server downloads it and serves it from our host as before.
+- Generations may have no `name` and no `body_type`. Then `provider.generation` is the slug and `coverage.bodyType` is `null`. The app's matcher then says `bodyTypeUnknown`, which is not a reason to drop the record.
+- Answers kept before this fix are ignored, so the cars already tested are asked again.
+- A refused reply now also logs `modelFields` and `vehicleFields`. A download that leaves the provider's hosts logs `carimages.download_refused` with the host only.

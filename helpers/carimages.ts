@@ -374,6 +374,12 @@ export const downloadFile = async (raw: string) => {
   }
   for (let Hop = 0; Hop < 4; Hop++) {
     if (Url.protocol !== "https:" || !AllowedHosts.has(Url.hostname)) {
+      // The host only: the path and query may carry a signature.
+      log("carimages.download_refused", {
+        hop: Hop,
+        protocol: Url.protocol,
+        host: Url.hostname,
+      });
       return null;
     }
     let Answer: Response;

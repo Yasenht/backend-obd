@@ -69,16 +69,23 @@ const generationsOf = (json: any): any[] =>
     : [];
 
 /**
- * The part of a 3D reply that holds the flags: the top level, or `data`
- * when only `data` has them. The docs show no example (§5).
+ * Where a 3D reply may hold its flags besides the top level. The docs show
+ * no example (§5); the real reply, seen 2026-12-21, is
+ * `{ vehicle: {…}, model: { glb, format, mime, watermarked, fallback } }`.
  */
-const flagsOf = (json: any) =>
-  json && typeof json === "object" && "fallback" in json
-    ? json
-    : json?.data && typeof json.data === "object" &&
-        !Array.isArray(json.data) && "fallback" in json.data
-    ? json.data
-    : json;
+const FlagHolders = ["model", "data", "vehicle"] as const;
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+
+/** The part of a 3D reply that holds `fallback`, else the reply itself. */
+const flagsOf = (json: any) => {
+  if (!isObject(json) || "fallback" in json) return json;
+  const Holder = FlagHolders.find((name) =>
+    isObject(json[name]) && "fallback" in (json[name] as object)
+  );
+  return Holder ? json[Holder] : json;
+};
 
 /** A flag for the log: its value when plain, else only its type. */
 const flagForLog = (value: unknown) =>
@@ -299,6 +306,8 @@ const fetchModel = async (
       status: Answer.status,
       fields: fieldNames(Json),
       dataFields: fieldNames(Json?.data),
+      modelFields: fieldNames(Json?.model),
+      vehicleFields: fieldNames(Json?.vehicle),
       fallback: flagForLog(Flags?.fallback),
       watermarked: flagForLog(Flags?.watermarked),
       links: Urls.length,
@@ -410,9 +419,10 @@ export const providerCandidate = async (
     return { candidate: null, skipped: "subscription_ended", cached: false };
   }
 
-  // `v2`: answers kept before G11 may hold a provider error as "none".
+  // `v3`: answers kept before may hold a provider error (G11) or a model
+  // whose flags were not found (G9b) as "none".
   const QueryHash = await sha256Hex(
-    `query|v2|${
+    `query|v3|${
       JSON.stringify([
         nameKey(query.make),
         nameKey(query.model),
