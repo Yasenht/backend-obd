@@ -67,14 +67,37 @@ export const carimagesConfig = () => {
   };
 };
 
-/** Usable now: switched on, with credentials and a valid base URL. */
-export const carimagesReady = () => {
+/**
+ * Why the provider cannot be used now, or null when it can. Says only
+ * whether a setting is there, never its value.
+ */
+export const carimagesBlocked = () => {
   const Config = carimagesConfig();
-  return Config.enabled && !!Config.key && !!Config.secret && !!Config.baseUrl;
+  if (!Config.enabled) return "disabled";
+  if (!Config.key) return "no_key";
+  if (!Config.secret) return "no_secret";
+  if (!Config.baseUrl) return "bad_base_url";
+  return null;
 };
+
+/** Usable now: switched on, with credentials and a valid base URL. */
+export const carimagesReady = () => carimagesBlocked() === null;
 
 const log = (event: string, details: Record<string, unknown> = {}) =>
   console.warn(JSON.stringify({ event, ...details }));
+
+/**
+ * One line per provider step (verification file §6). No key, secret,
+ * address or signature: the step, the status and the time only.
+ */
+export const logStep = (details: Record<string, unknown>) =>
+  console.info(
+    JSON.stringify({
+      event: "garage.models.provider",
+      provider: ProviderId,
+      ...details,
+    }),
+  );
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -177,15 +200,18 @@ const readLimited = async (answer: Response, limit: number) => {
 
 let BudgetWarned = "";
 
-/** Whether a REST call may be made now; counts it against the minute. */
-const mayCall = async () => {
+/**
+ * Why a REST call may not be made now, or null when it may; counts it
+ * against the minute.
+ */
+const callBlocked = async () => {
   const Config = carimagesConfig();
-  if (await pausedUntil()) return false;
+  if (await pausedUntil()) return "paused";
 
   const Used = await requestsThisMonth();
   if (Used >= Config.monthlyBudget) {
     log("carimages.budget_reached", { used: Used });
-    return false;
+    return "budget";
   }
   const Month = today().slice(0, 7);
   if (Used >= Config.monthlyBudget * 0.8 && BudgetWarned !== Month) {
@@ -196,12 +222,13 @@ const mayCall = async () => {
     });
   }
 
-  return (await countAttempt({
+  const Minute = await countAttempt({
     name: "carimages:minute",
     who: "server",
     max: Config.perMinute,
     windowSeconds: 60,
-  })).allowed;
+  });
+  return Minute.allowed ? null : "minute";
 };
 
 export interface ProviderAnswer {
@@ -225,7 +252,11 @@ export const callProvider = (
   if (Running) return Running;
 
   const Work = (async () => {
-    if (!carimagesReady() || !(await mayCall())) return null;
+    const Blocked = carimagesBlocked() ?? await callBlocked();
+    if (Blocked) {
+      logStep({ step: endpoint, skipped: Blocked });
+      return null;
+    }
     const Config = carimagesConfig();
     const Url = new URL(path, Config.baseUrl!);
     Url.searchParams.set("api_key", Config.key);
@@ -235,6 +266,7 @@ export const callProvider = (
     }
 
     let Status = 0;
+    const Started = Date.now();
     try {
       const Answer = await fetch(Url, {
         headers: { Accept: "application/json", "X-Api-Secret": Config.secret },
@@ -244,6 +276,12 @@ export const callProvider = (
       Status = Answer.status;
       const Bytes = await readLimited(Answer, MaxJsonBytes);
       await recordUsage(endpoint, Status);
+      logStep({
+        step: endpoint,
+        status: Status,
+        ms: Date.now() - Started,
+        cached: false,
+      });
 
       if (Status === 429) {
         const After = Number(Answer.headers.get("retry-after"));
@@ -269,7 +307,10 @@ export const callProvider = (
       }
       return { status: Status, json: Json };
     } catch (error) {
-      if (!Status) await recordUsage(endpoint, 0);
+      if (!Status) {
+        await recordUsage(endpoint, 0);
+        logStep({ step: endpoint, status: 0, ms: Date.now() - Started });
+      }
       log("carimages.failed", {
         endpoint,
         error: (error as Error)?.name === "TimeoutError"
@@ -295,7 +336,10 @@ export const cachedCall = async (
     queryHash: Hash,
     expiresAt: { $gt: new Date() },
   });
-  if (Cached) return Cached.result as ProviderAnswer;
+  if (Cached) {
+    logStep({ step: endpoint, status: Cached.result?.status, cached: true });
+    return Cached.result as ProviderAnswer;
+  }
 
   const Answer = await callProvider(endpoint, path);
   if (Answer && (Answer.status === 200 || Answer.status === 404)) {
@@ -333,6 +377,7 @@ export const downloadFile = async (raw: string) => {
       return null;
     }
     let Answer: Response;
+    const Started = Date.now();
     try {
       Answer = await fetch(Url, {
         redirect: "manual",
@@ -340,8 +385,15 @@ export const downloadFile = async (raw: string) => {
       });
     } catch {
       await recordUsage("file", 0);
+      logStep({ step: "file", status: 0, ms: Date.now() - Started });
       return null;
     }
+    logStep({
+      step: "file",
+      status: Answer.status,
+      ms: Date.now() - Started,
+      cached: false,
+    });
     if (Answer.status >= 300 && Answer.status < 400) {
       await Answer.body?.cancel();
       const Next = Answer.headers.get("location");

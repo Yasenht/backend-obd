@@ -25,7 +25,7 @@ As in §3 of the CarImagesAPI file, with these values:
 | `id` | `carimages-<make>-<model>-<generation>` from the provider's names, for example `carimages-volkswagen-golf-mk4-a4-1j` |
 | `version` | `YYYY-MM-DD-<8 hex>`. A new value means new bytes |
 | `url` | `https://<API host>/api/garage/files/<id>/<version>.glb?expires=…&sig=…` |
-| `coverage` | `kind`, `make`, `model`, `yearFrom`, `yearTo`, `bodyType` from the provider. No `trims` or `markets` |
+| `coverage` | `make` and `model` exactly as the app sent them (our catalogue's names, not the provider's). `kind`, `yearFrom`, `yearTo`, `bodyType` from the provider. No `trims` or `markets` |
 | `coverage.generationId` | Only when a person has mapped our generation to the provider's. Otherwise absent |
 | `verification`, `publication` | Always `approved` and `published` |
 | `provider.watermarked` | `true` unless the provider says `false` |
