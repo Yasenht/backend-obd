@@ -8,6 +8,7 @@ import { expect } from "expect";
 import { InputAnalyzeDtcSchema } from "@Models/analyze-dtc.ts";
 import {
   applySafetyFloor,
+  dtcCacheInput,
   groupObservations,
   normalizeDtcRequest,
 } from "@Helpers/dtc-output.ts";
@@ -16,6 +17,7 @@ import {
   buildDtcSystemInstruction,
   DtcPromptVersion,
 } from "@Helpers/dtc-prompts.ts";
+import { hashBody } from "@Helpers/health-api.ts";
 import {
   analyzeDtcRequest,
   type DtcCacheStore,
@@ -665,4 +667,52 @@ Deno.test("dtc: a manual lookup is shared by make/model/year and echoes the call
   );
   expect(Calls.length).toBe(1);
   expect(Again.data.vehicleId).toBeUndefined();
+});
+
+Deno.test("admission is asked only when the model is needed", async () => {
+  const Entries = new Map<string, Record<string, any>>();
+  const Cache: DtcCacheStore = {
+    get: (key) => Promise.resolve(Entries.get(key) ?? null),
+    set: (key, entry) => {
+      Entries.set(key, entry.data);
+      return Promise.resolve();
+    },
+  };
+  let Admitted = 0;
+  let Calls = 0;
+  const analyze = async (admit: () => Promise<void>) =>
+    analyzeDtcRequest(normalizeDtcRequest(await validate(Example)), {
+      model: () => {
+        Calls++;
+        return Promise.reject(new Error("down"));
+      },
+      modelName: "test-model",
+      cache: Cache,
+      deadlineMs: 2000,
+      admit,
+    });
+
+  await expect(analyze(() => Promise.reject(new Error("limit")))).rejects
+    .toThrow("limit");
+  expect(Calls).toBe(0);
+
+  await analyze(() => {
+    Admitted++;
+    return Promise.resolve();
+  });
+  expect(Admitted).toBe(1);
+  expect(Calls).toBeGreaterThan(0);
+
+  // A stored answer costs nothing, so it is not counted.
+  const { input } = dtcCacheInput(
+    normalizeDtcRequest(await validate(Example)),
+    { promptVersion: DtcPromptVersion, model: "test-model" },
+  )!;
+  Entries.set(await hashBody(input), { success: true });
+  const Stored = await analyze(() => {
+    Admitted++;
+    return Promise.resolve();
+  });
+  expect(Stored.ok).toBe(true);
+  expect(Admitted).toBe(1);
 });

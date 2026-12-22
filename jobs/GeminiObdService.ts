@@ -1,5 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import { Env } from "@Core/common/mod.ts";
+import { takeModelCall } from "@Helpers/ai-limits.ts";
+import { fail } from "@Helpers/health.ts";
 
 export type TGeminiObdAnalysis = {
   status: string;
@@ -606,11 +608,21 @@ ${data.protocol ?? "unknown"}
 لا تستبدل التشخيص المؤكد بالتخمين، ولا تستبدل البيانات المفقودة بافتراضات.
 `;
 
+    if (!await takeModelCall()) {
+      throw fail(
+        503,
+        "AI_UNAVAILABLE",
+        "خدمة التحليل غير متاحة حالياً. حاول لاحقاً.",
+      );
+    }
+
     const response = await ai.models.generateContent({
       model,
       contents: prompt,
 
       config: {
+        abortSignal: AbortSignal.timeout(60_000),
+
         responseMimeType: "application/json",
 
         responseSchema: {
