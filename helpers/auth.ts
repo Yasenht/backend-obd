@@ -473,6 +473,7 @@ export type SecurityAction =
   | "auth.rate_limited"
   | "account.suspended"
   | "account.disabled"
+  | "account.deleted"
   | "vehicle.claimed"
   | "vehicle.health_deleted"
   | "dtc.cleared"

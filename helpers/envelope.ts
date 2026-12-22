@@ -32,6 +32,8 @@ const Messages: Record<string, string> = {
   WEAK_PASSWORD: "كلمة المرور ضعيفة.",
   PASSWORD_REUSED: "اختر كلمة مرور مختلفة عن الحالية.",
   WRONG_PASSWORD: "كلمة المرور الحالية غير صحيحة.",
+  ACCOUNT_OWNS_FLEET: "أغلق الأسطول أو انقل ملكيته قبل حذف حسابك.",
+  VEHICLE_IN_FLEET: "أزل سيارتك من الأسطول قبل حذف حسابك.",
   CONSENT_REQUIRED: "وافق على الشروط وسياسة الخصوصية أولاً.",
   USERNAME_TAKEN: "اسم المستخدم مستخدم.",
   EMAIL_TAKEN: "لا يمكن استخدام هذا البريد.",

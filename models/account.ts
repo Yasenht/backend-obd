@@ -53,6 +53,9 @@ export const AccountSchema = e.object({
   emailChanges: e.optional(e.number().int()).default(0),
   // Set while the email is unconfirmed; the TTL index deletes the account.
   pendingExpiresAt: e.optional(e.date()),
+  // Set when the owner deleted the account; a job finishes an interrupted
+  // deletion (helpers/account-deletion.ts).
+  deletionStartedAt: e.optional(e.date()),
   ...Timestamps(),
 });
 
@@ -189,6 +192,11 @@ const IndexSpecs: Array<[any, any[]]> = [
       key: { pendingExpiresAt: 1 },
       name: "account_pending_ttl",
       expireAfterSeconds: 0,
+    },
+    {
+      key: { deletionStartedAt: 1 },
+      name: "account_deletion_started",
+      partialFilterExpression: { deletionStartedAt: { $type: "date" } },
     },
   ]],
   [SessionModel, [

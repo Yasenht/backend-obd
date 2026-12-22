@@ -18,7 +18,7 @@ export type EmailLanguage = "ar" | "en";
 
 export type EmailMessage =
   | { type: "verification_code" | "recovery_code"; code: string }
-  | { type: "password_changed" };
+  | { type: "password_changed" | "account_deleted" };
 
 export interface OutgoingEmail {
   to: string;
@@ -77,6 +77,18 @@ const Texts = (message: EmailMessage) => {
         en: [
           "The password of your DriveScope account was changed.",
           "If it was not you, recover your account from the sign-in screen now.",
+        ],
+      };
+    case "account_deleted":
+      return {
+        subject: "تم حذف حسابك – DriveScope",
+        ar: [
+          "حُذف حسابك في DriveScope مع بياناته.",
+          "لا يمكن التراجع عن الحذف.",
+        ],
+        en: [
+          "Your DriveScope account and its data were deleted.",
+          "This cannot be undone.",
         ],
       };
   }

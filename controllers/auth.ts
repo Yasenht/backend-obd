@@ -31,6 +31,11 @@ import {
 } from "@Helpers/auth.ts";
 import { accountView } from "@Helpers/account-view.ts";
 import {
+  closeAccount,
+  eraseAccount,
+  logEraseFailure,
+} from "@Helpers/account-deletion.ts";
+import {
   answer,
   booleanField,
   ok,
@@ -569,6 +574,42 @@ export default class AuthController extends BaseController {
         { returnDocument: "after" },
       );
       return ok(await accountView(Updated));
+    });
+  }
+
+  /** Deletes the account and its data for good, after the password. */
+  @Delete("/me", { middlewares: [requireAuth({ restricted: true })] })
+  public deleteMe(_route: IRoute) {
+    return answer(async (ctx) => {
+      const { account } = signedInOf(ctx)!;
+      const Password = passwordOf(await readBody(ctx), "password");
+
+      const Attempts = {
+        name: "account:delete",
+        who: String(account._id),
+        max: 5,
+        windowSeconds: QuarterHourSeconds,
+      };
+      await enforce(Attempts);
+      // 422, not 401: a 401 would start a token refresh (§9.17).
+      if (!await verifyPassword(Password, account.passwordHash)) {
+        throw problem(422, "WRONG_PASSWORD");
+      }
+      await refundAttempt(Attempts);
+
+      await closeAccount(account._id);
+      await recordEvent(ctx, "account.deleted", { accountId: account._id });
+      if (account.emailVerified && account.email) {
+        sendEmail(account.email, { type: "account_deleted" });
+      }
+
+      // The account is closed already; the periodic job finishes the rest.
+      try {
+        await eraseAccount(account._id);
+      } catch (error) {
+        logEraseFailure(error);
+      }
+      return ok(null);
     });
   }
 
