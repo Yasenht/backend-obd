@@ -31,7 +31,8 @@ import {
 } from "@Models/health-extended.ts";
 import { vehicleKeysOf } from "@Helpers/access.ts";
 
-const Scoped: any[] = [
+/** Every model whose records belong to one vehicle, by `vehicleKey`. */
+export const VehicleScopedModels: any[] = [
   DiagnosticScanModel,
   DtcObservationModel,
   DtcRecordModel,
@@ -51,11 +52,11 @@ const Scoped: any[] = [
 /** A claim interrupted by a restart may be taken over after a minute. */
 const StaleClaimMs = 60_000;
 
-const quarantineKey = (key: string) => `quarantine:${key}`;
+export const quarantineKey = (key: string) => `quarantine:${key}`;
 
 const moveKey = async (from: string, to: string, account?: ObjectId) => {
   const Set = { vehicleKey: to, ...(account ? { account } : {}) };
-  for (const Model of Scoped) {
+  for (const Model of VehicleScopedModels) {
     await Model.collection.updateMany({ vehicleKey: from }, { $set: Set });
   }
   await VehicleProfileModel.collection.updateOne({ key: from }, {
@@ -105,7 +106,7 @@ export const releaseQuarantine = async (vehicle: any) => {
   let Released = 0;
   let Kept = 0;
   for (const Key of vehicleKeysOf(vehicle)) {
-    for (const Model of Scoped) {
+    for (const Model of VehicleScopedModels) {
       const Old = await Model.collection.find({
         vehicleKey: quarantineKey(Key),
       }, { projection: { _id: 1 } }).toArray();

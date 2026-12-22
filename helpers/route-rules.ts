@@ -88,6 +88,7 @@ export const RouteRules: Record<string, RouteRule> = {
   "auth.refresh": Own,
   "auth.me": Own,
   "auth.updateMe": Own,
+  "auth.deleteMe": Own,
   "auth.logout": Own,
   "auth.logoutAll": Own,
   "auth.sessions": Own,

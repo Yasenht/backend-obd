@@ -20,6 +20,7 @@ import {
 } from "@Models/health-extended.ts";
 import { VehicleModel } from "@Models/vehicle.ts";
 import { vehicleKeysOf } from "@Helpers/access.ts";
+import { finishDeletions } from "@Helpers/account-deletion.ts";
 import { planItemDue } from "@Helpers/assistant-retrieval.ts";
 import {
   PlanTitles,
@@ -221,6 +222,9 @@ export const runFleetChecks = async () => {
   await ensureFleetLiveIndexes();
   if (await claimRun("silent-vehicles", 5 * MinuteMs)) {
     await checkSilentVehicles();
+  }
+  if (await claimRun("account-deletions", 5 * MinuteMs)) {
+    await finishDeletions();
   }
   if (await claimRun("maintenance", DayMs)) await checkMaintenance();
 };
