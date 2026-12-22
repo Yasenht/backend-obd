@@ -1,6 +1,7 @@
 import {
   BaseController,
   Controller,
+  Delete,
   Get,
   type IRequestContext,
   type IRoute,
@@ -25,13 +26,15 @@ import {
   InputVehicleTelemetrySchema,
   VehicleTelemetryModel,
 } from "@Models/vehicle-telemetry.ts";
-import { callerOf, guard } from "@Helpers/access-guard.ts";
+import { callerOf, grantOf, guard } from "@Helpers/access-guard.ts";
+import { eraseVehicle } from "@Helpers/account-deletion.ts";
+import { deleteVehicle as removeVehicle } from "@Helpers/vehicle-deletion.ts";
 import { may } from "@Helpers/member-rules.ts";
 import { fleetContext, visibleVehicleIds } from "@Helpers/fleet-access.ts";
 import { recordEvent } from "@Helpers/auth.ts";
 import { claimVehicle } from "@Helpers/vehicle-claims.ts";
 import { ensureProfile, fail, getAccountId } from "@Helpers/health.ts";
-import { problem, problemBody } from "@Helpers/envelope.ts";
+import { answer, problem, problemBody } from "@Helpers/envelope.ts";
 import { isPlainObject, readJson, readJsonBody } from "@Helpers/health-api.ts";
 import {
   normalizeVehicleSpecs,
@@ -65,6 +68,9 @@ const SearchQuerySchema = e.deepCast(e.object(
     offset: e.optional(e.number().min(0)).default(0),
     limit: e.optional(e.number().min(1).max(100)).default(20),
     includeTotalCount: e.optional(e.boolean()).default(true),
+    owned: e.optional(e.boolean()).describe(
+      "true: the caller's own vehicles, without a search term (TASK-009)",
+    ),
   },
   { allowUnexpectedProps: true },
 ));
@@ -83,6 +89,10 @@ const isDuplicateKeyError = (error: unknown) =>
 /** `null` matches vehicles without an owner; the schema has no null type. */
 // deno-lint-ignore no-explicit-any
 const ownerOrNone = (account: ObjectId | undefined): any => account ?? null;
+
+/** Vehicles not being deleted (TASK-009); the schema has no null type. */
+// deno-lint-ignore no-explicit-any
+const NotDeleting: any = { deletionStartedAt: null };
 
 /** Without an account only ownerless vehicles match. */
 const vehicleFilter = (id: string, account: ObjectId | undefined) => ({
@@ -121,6 +131,29 @@ const buildSearchHandler = (route: IRoute) =>
         parseQueryParams(ctx.router.request.url.search),
         { name: `${route.scope}.query` },
       );
+
+      // TASK-009: the caller's own vehicles, which are the ones they can
+      // delete. Fleet vehicles owned by others are not listed.
+      if (Query.owned) {
+        const Owner = callerOf(ctx);
+        if (!Owner) {
+          throw RawResponse.statusCode(401).body(
+            problemBody(ctx, problem(401, "UNAUTHENTICATED")),
+            "application/json",
+          );
+        }
+        const Mine = { account: Owner.account._id, ...NotDeleting };
+        const Count = await VehicleModel.countDocuments(Mine);
+        return Response.data({
+          count: Count,
+          totalCount: Query.includeTotalCount ? Count : undefined,
+          results: await VehicleModel
+            .find(Mine)
+            .sort({ createdAt: -1, _id: -1 })
+            .skip(Query.offset)
+            .limit(Query.limit),
+        });
+      }
 
       const SearchTerm = (Query.search ?? Query.q ?? Query.query ?? "")
         .trim();
@@ -175,16 +208,21 @@ const buildSearchHandler = (route: IRoute) =>
       }
 
       const Caller = callerOf(ctx);
+      // A vehicle being deleted is never listed (TASK-009).
       const Filters: Record<string, unknown> = Caller
         ? {
-          $and: [{
-            $or: [
-              { account: Caller.account._id },
-              { _id: { $in: await visibleVehicleIds(Caller) } },
-            ],
-          }, ...Conditions],
+          $and: [
+            {
+              $or: [
+                { account: Caller.account._id },
+                { _id: { $in: await visibleVehicleIds(Caller) } },
+              ],
+            },
+            NotDeleting,
+            ...Conditions,
+          ],
         }
-        : { account: null, vin: FullVin };
+        : { account: null, vin: FullVin, ...NotDeleting };
 
       const Results = await VehicleModel
         .find(Filters)
@@ -267,10 +305,17 @@ export default class VehiclesController extends BaseController {
           : parseVehicleSpecs(RawSpecs, { unknownKeys: "ignore" });
 
         const Account = await registrationOwner(ctx);
-        const Existing = await VehicleModel.findOne({
+        let Existing = await VehicleModel.findOne({
           account: ownerOrNone(Account),
           vin: Body.vin,
         });
+
+        // TASK-009: the same VIN during an unfinished deletion. Finish it
+        // first, so the caller gets a new vehicle, not one about to vanish.
+        if (Existing?.deletionStartedAt) {
+          await eraseVehicle(Existing);
+          Existing = null;
+        }
 
         // §23: the caller's own car again is the same car, not a conflict.
         if (Existing && Account) {
@@ -428,6 +473,28 @@ export default class VehiclesController extends BaseController {
             : undefined,
         });
       },
+    });
+  }
+
+  /**
+   * TASK-009: deletes the caller's own vehicle and all its records, for good.
+   * The guard allows the owner only (`vehicles.deleteVehicle`). A vehicle in a
+   * fleet must leave it first (409). Repeating gives 404 VEHICLE_NOT_FOUND,
+   * which the app reads as "already deleted".
+   */
+  @Delete("/:id/")
+  public deleteVehicle(_route: IRoute) {
+    return answer(async (ctx) => {
+      const Vehicle = grantOf(ctx)?.vehicle;
+      if (!Vehicle) throw problem(404, "VEHICLE_NOT_FOUND");
+      await removeVehicle(Vehicle);
+      // No VIN or name: only which vehicle.
+      await recordEvent(ctx, "vehicle.deleted", {
+        accountId: callerOf(ctx)?.account._id,
+        targetType: "vehicle",
+        targetId: Vehicle._id.toHexString(),
+      });
+      return RawResponse.statusCode(204);
     });
   }
 

@@ -237,6 +237,20 @@ export default class HealthController extends BaseController {
         };
         const Filter: Record<string, any> = { $and: [Visible] };
 
+        // TASK-009: the profile of a vehicle being deleted is not listed.
+        const Deleting: any[] = await VehicleModel.collection.find(
+          {
+            account: callerOf(ctx)!.account._id,
+            deletionStartedAt: { $type: "date" },
+          } as any,
+          { projection: { _id: 1, id: 1 } },
+        ).toArray();
+        if (Deleting.length) {
+          Filter.$and.push({
+            key: { $nin: Deleting.flatMap((item) => vehicleKeysOf(item)) },
+          });
+        }
+
         if (Query.vin) Filter.vin = Query.vin.trim().toUpperCase();
 
         if (Query.search) {

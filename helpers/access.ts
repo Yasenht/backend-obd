@@ -75,6 +75,9 @@ export const locateVehicle = async (rawId: string) => {
   const Vehicle: any = Key.startsWith("vehicle:")
     ? await VehicleModel.findOne(registeredVehicleFilter(Key.slice(8)))
     : null;
+  // Being deleted (TASK-009): gone for every route. The profile may still
+  // exist and must not give access again.
+  if (Vehicle?.deletionStartedAt) return null;
   const Profile: any = await VehicleProfileModel.findOne({ key: Key });
 
   // A registered vehicle decides alone; a profile only when there is none.

@@ -56,11 +56,10 @@ const fleet = (need?: Need, action?: AuditAction): RouteRule => ({
   action,
 });
 
-const byId = (need: Need): RouteRule => ({
-  kind: "vehicle",
-  param: "id",
-  need,
-});
+const byId = (
+  need: Need,
+  options: { signedIn?: boolean } = {},
+): RouteRule => ({ kind: "vehicle", param: "id", need, ...options });
 
 const Public: RouteRule = { kind: "public" };
 const Own: RouteRule = { kind: "own" };
@@ -105,6 +104,9 @@ export const RouteRules: Record<string, RouteRule> = {
   "vehicles.list": Optional,
   "vehicles.get": byId("vehicle.view"),
   "vehicles.updateSpecs": byId("vehicle.edit"),
+  // TASK-009: signed in even with ENFORCE_AUTH off, so nobody can delete a
+  // vehicle without an owner.
+  "vehicles.deleteVehicle": byId("owner", { signedIn: true }),
   "vehicles.createTelemetry": byId("live.view"),
   "vehicles.listTelemetry": byId("live.view"),
 
