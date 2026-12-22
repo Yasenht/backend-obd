@@ -530,9 +530,10 @@ Deno.test({
           bytes: Glb.byteLength,
         });
         expect(Answer.headers.get("content-type")).toBe("model/gltf-binary");
-        expect(Answer.headers.get("content-length")).toBe(
-          String(Glb.byteLength),
-        );
+        // Deno 2.6 (production) compresses the answer and drops the header;
+        // when it is there, it must be right. The bytes are checked above.
+        const Length = Answer.headers.get("content-length");
+        if (Length !== null) expect(Length).toBe(String(Glb.byteLength));
         expect(Answer.headers.get("x-content-type-options")).toBe("nosniff");
 
         const Tampered = First.url.replace(/sig=[0-9a-f]/, "sig=z");
@@ -573,6 +574,22 @@ Deno.test({
         const Tag = Again.headers.get("etag")!;
         const Unchanged = await models(Golf, "ali", { "If-None-Match": Tag });
         expect(Unchanged.status).toBe(304);
+
+        // Weak comparison: strong or weak, in a list, or `*`.
+        const Opaque = Tag.replace(/^W\//, "");
+        for (
+          const Header of [Opaque, `W/${Opaque}`, `"other", ${Tag}`, "*"]
+        ) {
+          expect([
+            Header,
+            (await models(Golf, "ali", {
+              "If-None-Match": Header,
+            })).status,
+          ]).toEqual([Header, 304]);
+        }
+        expect(
+          (await models(Golf, "ali", { "If-None-Match": '"other"' })).status,
+        ).toBe(200);
       });
 
       await t.step("the reviewed map gives our generation id", async () => {

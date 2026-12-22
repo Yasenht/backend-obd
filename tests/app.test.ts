@@ -10,6 +10,10 @@ import e from "validator";
 Deno.test({
   name: "Basic Flow Test",
   ignore: !hasMongod,
+  // Like the other tests that start the server: Deno 2.6 keeps a client
+  // connection open after the server has stopped.
+  sanitizeOps: false,
+  sanitizeResources: false,
   async fn(t) {
     await Loader.load({ excludeTypes: ["templates", "models"] });
 
