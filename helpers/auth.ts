@@ -476,6 +476,7 @@ export type SecurityAction =
   | "account.disabled"
   | "account.deleted"
   | "vehicle.claimed"
+  | "vehicle.deleted"
   | "vehicle.health_deleted"
   | "dtc.cleared"
   | "access.denied";

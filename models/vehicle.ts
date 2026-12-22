@@ -72,6 +72,10 @@ export const VehicleSchema = e.object({
   claimedAt: e.optional(e.date()),
   claimStartedAt: e.optional(e.date()),
 
+  // Set while the vehicle is being deleted (TASK-009). Every route treats it
+  // as gone; `helpers/vehicle-deletion.ts` erases it.
+  deletionStartedAt: e.optional(e.date()),
+
   // Extended catalog specifications (VEHICLE_CATALOG_BACKEND_REQUIREMENTS.md
   // §2). Validated and normalised by `@Helpers/vehicle-specs.ts`; absent
   // means no specs were ever stored. `make`, `model` and `year` stay above.
@@ -121,6 +125,13 @@ VehicleModel.createIndex({
   name: "vehicle_public_id_unique",
   unique: true,
   partialFilterExpression: { id: { $type: "string" } },
+});
+
+// For the job that finishes interrupted deletions (TASK-009).
+VehicleModel.createIndex({
+  key: { deletionStartedAt: 1 },
+  name: "vehicle_deletion_started",
+  partialFilterExpression: { deletionStartedAt: { $type: "date" } },
 });
 
 // Supports searching vehicles by their display name.

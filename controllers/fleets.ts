@@ -544,7 +544,10 @@ export default class FleetsController extends BaseController {
       const Id = toObjectId(ctx.router.params.vehicleId);
       const Vehicle: any = Id &&
         await VehicleModel.collection.findOne({ _id: Id });
-      if (!Vehicle?.account) throw problem(404, "VEHICLE_NOT_FOUND");
+      // Being deleted (TASK-009): it no longer exists.
+      if (!Vehicle?.account || Vehicle.deletionStartedAt) {
+        throw problem(404, "VEHICLE_NOT_FOUND");
+      }
 
       const CallerOwns = Vehicle.account.equals(caller.account._id);
       if (!CallerOwns && !Vehicle.account.equals(fleet.ownerAccountId)) {
@@ -557,6 +560,15 @@ export default class FleetsController extends BaseController {
       }
 
       const Link = await inTransaction(async (session) => {
+        // TASK-009: a write to the vehicle itself, so that a deletion running
+        // at the same time conflicts with this transaction: only one succeeds.
+        const { matchedCount } = await VehicleModel.collection.updateOne(
+          { _id: Vehicle._id, deletionStartedAt: null } as any,
+          { $set: { updatedAt: new Date() } } as any,
+          { session },
+        );
+        if (!matchedCount) throw problem(404, "VEHICLE_NOT_FOUND");
+
         const Current: any = await FleetVehicleModel.collection.findOne(
           { vehicleId: Vehicle._id, active: true },
           { session },

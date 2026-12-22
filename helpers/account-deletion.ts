@@ -171,7 +171,8 @@ const eraseKey = async (key: string) => {
   } as any);
 };
 
-const eraseVehicle = async (vehicle: any) => {
+/** Removes one vehicle and every record of it. Safe to repeat. */
+export const eraseVehicle = async (vehicle: any) => {
   for (const Key of vehicleKeysOf(vehicle)) await eraseKey(Key);
   await VehicleTelemetryModel.collection.deleteMany(
     { vehicle: vehicle._id } as any,

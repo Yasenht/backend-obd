@@ -21,6 +21,7 @@ import {
 import { VehicleModel } from "@Models/vehicle.ts";
 import { vehicleKeysOf } from "@Helpers/access.ts";
 import { finishDeletions } from "@Helpers/account-deletion.ts";
+import { finishVehicleDeletions } from "@Helpers/vehicle-deletion.ts";
 import { planItemDue } from "@Helpers/assistant-retrieval.ts";
 import {
   PlanTitles,
@@ -225,6 +226,9 @@ export const runFleetChecks = async () => {
   }
   if (await claimRun("account-deletions", 5 * MinuteMs)) {
     await finishDeletions();
+  }
+  if (await claimRun("vehicle-deletions", 5 * MinuteMs)) {
+    await finishVehicleDeletions();
   }
   if (await claimRun("maintenance", DayMs)) await checkMaintenance();
 };
