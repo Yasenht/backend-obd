@@ -183,6 +183,24 @@ const retryAfter = async (
   return (new Date(Oldest.createdAt).getTime() + windowMs - Date.now()) / 1000;
 };
 
+/** 00:00 UTC of the day `now` falls in. */
+export const startOfUtcDay = (now = Date.now()) =>
+  Math.floor(now / DayMs) * DayMs;
+
+/**
+ * The two daily message limits count from 00:00 UTC (TASK-008, owner
+ * decision), so they renew at one time the app can show. One definition for
+ * enforcing (`assertMessageQuota`) and showing (`assistantDailyUsage`).
+ */
+const dailyMessageFilters = (ownerKey: string, now = Date.now()) => {
+  const Since = { $gte: new Date(startOfUtcDay(now)) };
+  return {
+    user: { ownerKey, createdAt: Since },
+    // AUTHENTICATION_AND_FLEET_MANAGEMENT §16.3: one limit for all fleets.
+    fleet: { ownerKey, vehicleKey: /^fleet:/, createdAt: Since },
+  };
+};
+
 /** Messages and regenerations per user and per vehicle. */
 export const assertMessageQuota = async (
   access: AssistantAccess,
@@ -190,48 +208,64 @@ export const assertMessageQuota = async (
 ) => {
   const Limits = assistantConfig().limits;
   const Now = Date.now();
+  const Daily = dailyMessageFilters(access.ownerKey, Now);
+  const TenMinutes = { $gte: new Date(Now - 10 * MinuteMs) };
 
-  const Checks: Array<[Record<string, unknown>, number, number]> = [
+  // The window is 10 minutes, or null for a daily limit (until 00:00 UTC).
+  const Checks: Array<[Record<string, unknown>, number, number | null]> = [
     [
-      {
-        ownerKey: access.ownerKey,
-        createdAt: { $gte: new Date(Now - 10 * MinuteMs) },
-      },
+      { ownerKey: access.ownerKey, createdAt: TenMinutes },
       Limits.userMessagesPer10Min,
       10 * MinuteMs,
     ],
+    [Daily.user, Limits.userMessagesPerDay, null],
     [
-      { ownerKey: access.ownerKey, createdAt: { $gte: new Date(Now - DayMs) } },
-      Limits.userMessagesPerDay,
-      DayMs,
-    ],
-    [
-      {
-        vehicleKey: access.vehicleKey,
-        createdAt: { $gte: new Date(Now - 10 * MinuteMs) },
-      },
+      { vehicleKey: access.vehicleKey, createdAt: TenMinutes },
       Limits.vehicleMessagesPer10Min,
       10 * MinuteMs,
     ],
   ];
   if (isFleetKey(access.vehicleKey)) {
-    // AUTHENTICATION_AND_FLEET_MANAGEMENT §16.3: one limit for all fleets.
-    Checks.push([
-      {
-        ownerKey: access.ownerKey,
-        vehicleKey: /^fleet:/,
-        createdAt: { $gte: new Date(Now - DayMs) },
-      },
-      Limits.fleetMessagesPerDay,
-      DayMs,
-    ]);
+    Checks.push([Daily.fleet, Limits.fleetMessagesPerDay, null]);
   }
 
   for (const [Filter, Limit, WindowMs] of Checks) {
     if (await AssistantRequestModel.countDocuments(Filter) >= Limit) {
-      rateLimited(await retryAfter(Filter, WindowMs), language);
+      rateLimited(
+        WindowMs === null
+          ? (startOfUtcDay(Now) + DayMs - Now) / 1000
+          : await retryAfter(Filter, WindowMs),
+        language,
+      );
     }
   }
+};
+
+/** Today's use of the two daily message limits, read only (TASK-008). */
+export const assistantDailyUsage = async (accountId: ObjectId) => {
+  const Limits = assistantConfig().limits;
+  const Now = Date.now();
+  // Signed in, the owner key is the account's, whatever the vehicle.
+  const Daily = dailyMessageFilters(ownerKeyFor("", accountId), Now);
+  const ResetsAt = new Date(startOfUtcDay(Now) + DayMs).toISOString();
+  const usage = (limit: number, count: number) => {
+    const Max = Math.max(0, limit);
+    const Used = Math.min(Math.max(count, 0), Max);
+    return {
+      limit: Max,
+      used: Used,
+      remaining: Max - Used,
+      resetsAt: ResetsAt,
+    };
+  };
+  const [User, Fleet] = await Promise.all([
+    AssistantRequestModel.countDocuments(Daily.user),
+    AssistantRequestModel.countDocuments(Daily.fleet),
+  ]);
+  return {
+    assistant: usage(Limits.userMessagesPerDay, User),
+    fleetAssistant: usage(Limits.fleetMessagesPerDay, Fleet),
+  };
 };
 
 /** Conversation creations per user per day. */
