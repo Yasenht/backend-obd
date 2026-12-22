@@ -296,6 +296,8 @@ export const RouteRules: Record<string, RouteRule> = {
   "garage.listModels": Account,
   "garage.requestModel": Account,
   "garage.file": Public,
+  // TASK-008: the signed-in person's own AI use.
+  "aiUsage.usage": Account,
 
   // The same assistant about a whole fleet (FL22, §16)
   "fleetAssistant.createConversation": FleetAssistant,

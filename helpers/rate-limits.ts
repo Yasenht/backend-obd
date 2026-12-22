@@ -55,6 +55,26 @@ const increment = async (key: string, endsAt: number, by: number) => {
   }
 };
 
+/**
+ * Reads a counter without counting an attempt. Refused attempts are counted
+ * too, so the stored count may pass `max`: `used` is capped at it.
+ */
+export const readAttempts = async (limit: Limit) => {
+  const Window = await windowOf(limit);
+  const Counter: any = await RateCounterModel.collection.findOne(
+    { key: Window.key } as any,
+    { projection: { count: 1 } },
+  );
+  const Max = Math.max(0, limit.max);
+  const Used = Math.min(Math.max(Number(Counter?.count) || 0, 0), Max);
+  return {
+    limit: Max,
+    used: Used,
+    remaining: Max - Used,
+    resetsAt: new Date(Window.endsAt).toISOString(),
+  };
+};
+
 /** Counts one attempt. `allowed` is false from attempt `max + 1` on. */
 export const countAttempt = async (limit: Limit) => {
   const Window = await windowOf(limit);

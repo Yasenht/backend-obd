@@ -15,7 +15,8 @@
     "health-monitoring.ts",
     "health-assistant.ts",
     "fleet-assistant.ts",
-    "garage.ts"
+    "garage.ts",
+    "ai-usage.ts"
   ],
   "sequence.development": [],
   "sequence.test": [],
