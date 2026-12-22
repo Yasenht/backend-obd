@@ -13,6 +13,7 @@
  * This module has no default export, so the job loader does not run it.
  */
 import { GoogleGenAI } from "@google/genai";
+import { takeModelCall } from "@Helpers/ai-limits.ts";
 import { Env } from "@Core/common/env.ts";
 import { assistantConfig } from "@Helpers/assistant-config.ts";
 import { ThresholdRanges } from "@Helpers/vehicle-monitoring.ts";
@@ -116,6 +117,9 @@ export const GeminiSensorReferenceProvider: SensorReferenceProvider = {
   async suggest(request, signal) {
     const ApiKey = Env.getAll().GEMINI_API_KEY;
     if (!ApiKey) throw new SensorReferenceError("AI_NOT_CONFIGURED");
+    if (!await takeModelCall()) {
+      throw new SensorReferenceError("AI_UNAVAILABLE");
+    }
 
     const Model = (Env.getAll() as Record<string, string | undefined>)
       .GEMINI_SENSOR_REFERENCE_MODEL || assistantConfig().model;

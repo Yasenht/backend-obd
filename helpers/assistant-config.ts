@@ -9,7 +9,7 @@ import { Env } from "@Core/common/env.ts";
 
 export type AssistantLanguage = "ar" | "en";
 
-const numberEnv = (name: string, fallback: number) => {
+export const numberEnv = (name: string, fallback: number) => {
   const Raw = Env.getAll()[name];
   const Value = Raw === undefined || Raw === "" ? NaN : Number(Raw);
   return Number.isFinite(Value) && Value >= 0 ? Value : fallback;

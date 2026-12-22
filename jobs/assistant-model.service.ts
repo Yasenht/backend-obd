@@ -14,6 +14,7 @@
  * This module has no default export, so the job loader does not run it.
  */
 import { GoogleGenAI } from "@google/genai";
+import { takeModelCall } from "@Helpers/ai-limits.ts";
 import { Env } from "@Core/common/env.ts";
 import {
   assistantConfig,
@@ -74,6 +75,9 @@ export const GeminiAssistantProvider: AssistantModelProvider = {
   async generate(request) {
     const ApiKey = Env.getAll().GEMINI_API_KEY;
     if (!ApiKey) throw new ModelError("AI_NOT_CONFIGURED");
+    if (!await takeModelCall()) {
+      throw new ModelError("AI_PROVIDER_UNAVAILABLE");
+    }
 
     const Config = assistantConfig();
     const Client = new GoogleGenAI({ apiKey: ApiKey });

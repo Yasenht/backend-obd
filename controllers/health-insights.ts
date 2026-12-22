@@ -51,6 +51,7 @@ import {
   validateBaselineBatch,
   validateMultiSessionRequest,
 } from "@Helpers/health-validators.ts";
+import { assertAnalysisQuota } from "@Helpers/ai-limits.ts";
 import { evaluateHealthScore, presentScore } from "@Helpers/health-score.ts";
 import { applyCollection, buildBaselineComparison } from "@Helpers/baseline.ts";
 import { createNotification } from "@Helpers/notifications.ts";
@@ -218,6 +219,7 @@ export default class HealthInsightsController extends BaseController {
           ).header("Retry-After", "600");
         }
 
+        await assertAnalysisQuota(ctx);
         await ensureVehicleProfile(ctx, Vehicle);
 
         const ServerLimitations = await reconcileWithStoredScans(

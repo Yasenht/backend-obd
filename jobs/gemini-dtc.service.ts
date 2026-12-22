@@ -1,5 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import { Env } from "@Core/common/mod.ts";
+import { takeModelCall } from "@Helpers/ai-limits.ts";
 import { type DtcContent, DtcResponseSchema } from "@Helpers/dtc-prompts.ts";
 
 /** The model used for DTC analysis (also part of the cache key). */
@@ -20,6 +21,7 @@ export const generateDtcAnalysis = async (call: {
   const ApiKey = await Env.get("GEMINI_API_KEY", true);
 
   if (!ApiKey) throw new Error("AI_NOT_CONFIGURED");
+  if (!await takeModelCall()) throw new Error("AI_DAILY_LIMIT");
 
   const Client = new GoogleGenAI({ apiKey: ApiKey });
 
@@ -275,12 +277,16 @@ confidence يجب أن تكون رقماً بين 0 و1.
 ابدأ بتحليل الرمز المرسل.
 `;
 
+    if (!await takeModelCall()) throw new Error("AI_DAILY_LIMIT");
+
     const response = await ai.models.generateContent({
       model,
 
       contents: prompt,
 
       config: {
+        abortSignal: AbortSignal.timeout(60_000),
+
         responseMimeType: "application/json",
 
         responseSchema: {

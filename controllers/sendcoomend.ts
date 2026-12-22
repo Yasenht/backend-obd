@@ -11,6 +11,7 @@ import { responseValidator } from "@Core/common/validators.ts";
 import { type RouterContext, Status } from "oak";
 
 import { GeminiObdService } from "@Jobs/GeminiObdService.ts";
+import { assertAnalysisQuota } from "@Helpers/ai-limits.ts";
 import { guard } from "@Helpers/access-guard.ts";
 import { readJson } from "@Helpers/health-api.ts";
 import { ObdParser } from "@Jobs/ObdParser.ts";
@@ -52,6 +53,8 @@ export default class SendcoomendController extends BaseController {
             Body.command,
             Body.response,
           );
+
+          await assertAnalysisQuota(ctx);
 
           const gemini = new GeminiObdService();
 

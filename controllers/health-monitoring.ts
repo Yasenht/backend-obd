@@ -82,6 +82,7 @@ import {
   type AssistantAccess,
   authorizeVehicle,
 } from "@Helpers/assistant-access.ts";
+import { assertAnalysisQuota } from "@Helpers/ai-limits.ts";
 import { presentNotification } from "@Helpers/notifications.ts";
 import {
   anomalyStatusFilter,
@@ -1112,6 +1113,8 @@ export default class HealthMonitoringController extends BaseController {
         if (Stored?.aiSuggested && Date.now() - StoredAt < SuggestionReuseMs) {
           return Response.data(Stored.aiSuggested);
         }
+
+        await assertAnalysisQuota(ctx);
 
         // One model call per vehicle at a time.
         const LockKey = `monitoring:lm3:lock:${Access.vehicleKey}`;

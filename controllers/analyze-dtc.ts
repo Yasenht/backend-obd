@@ -21,6 +21,7 @@ import {
   analyzeDtcRequest,
   MongoDtcCache,
 } from "@Jobs/dtc-analysis.service.ts";
+import { assertAnalysisQuota } from "@Helpers/ai-limits.ts";
 import { guard, requireBodyVehicle } from "@Helpers/access-guard.ts";
 import { normalizeDtcRequest } from "@Helpers/dtc-output.ts";
 import { KB, readJsonBody } from "@Helpers/health-api.ts";
@@ -111,6 +112,7 @@ export default class AnalyzeDtcController extends BaseController {
                 model: generateDtcAnalysis,
                 modelName: await dtcModelName(),
                 cache: MongoDtcCache,
+                admit: () => assertAnalysisQuota(ctx),
               },
             );
 
@@ -118,6 +120,8 @@ export default class AnalyzeDtcController extends BaseController {
               ? Response.statusCode(Status.OK).data(Result.data)
               : fail(Result.status, Result.code, Result.message);
           }
+
+          await assertAnalysisQuota(ctx);
 
           const gemini = new GeminiDtcService();
 

@@ -15,6 +15,7 @@
  * passed only as quoted, untrusted data.
  */
 import { GoogleGenAI } from "@google/genai";
+import { takeModelCall } from "@Helpers/ai-limits.ts";
 import { Env } from "@Core/common/mod.ts";
 import { MultiSessionAnalysisModel } from "@Models/health-extended.ts";
 import { SensorKeys } from "@Models/health.ts";
@@ -445,6 +446,7 @@ const callModel = async (prompt: string) => {
   const ApiKey = await Env.get("GEMINI_API_KEY", true);
 
   if (!ApiKey) throw new Error("AI_NOT_CONFIGURED");
+  if (!await takeModelCall()) throw new Error("AI_DAILY_LIMIT");
 
   const ModelName = (await Env.get("GEMINI_ANALYSIS_MODEL", true)) ||
     (await Env.get("GEMINI_MODEL", true)) || "gemini-3.5-flash-lite";
@@ -462,6 +464,7 @@ const callModel = async (prompt: string) => {
           responseMimeType: "application/json",
           responseSchema: ResponseSchema as any,
           temperature: 0.2,
+          abortSignal: AbortSignal.timeout(ModelTimeoutMs),
         },
       }),
       new Promise<never>((_, reject) => {
@@ -564,7 +567,7 @@ export const runAnalysis = (analysisId: string): Promise<void> => {
       } catch (error) {
         const Message = error instanceof Error ? error.message : "";
 
-        if (Message === "AI_NOT_CONFIGURED") {
+        if (Message === "AI_NOT_CONFIGURED" || Message === "AI_DAILY_LIMIT") {
           FailureCode = Message;
           break;
         }

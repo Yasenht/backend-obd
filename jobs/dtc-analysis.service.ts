@@ -389,6 +389,8 @@ export const analyzeDtcRequest = async (
     modelName: string;
     cache?: DtcCacheStore;
     deadlineMs?: number;
+    /** Runs before the model is needed; throws to refuse the request. */
+    admit?: () => Promise<void>;
   },
 ): Promise<DtcAnalysisResult> => {
   const CacheInput = dtcCacheInput(request, {
@@ -405,6 +407,8 @@ export const analyzeDtcRequest = async (
       console.warn("DTC analysis cache read failed:", (error as Error).message);
     }
   }
+
+  await deps.admit?.();
 
   const Shared = Key ? InFlight.get(Key) : undefined;
   if (Shared) return withVehicle((await Shared).result, request);

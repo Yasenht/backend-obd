@@ -3,7 +3,8 @@ import { InputDocument, Mongo, ObjectId, OutputDocument } from "mongo";
 
 export const InputAnalyzeObdSchema = e.object({
   command: e.string().min(1).max(100),
-  response: e.string().max(65536),
+  // Sent to the model as is; a real answer is far shorter.
+  response: e.string().max(8192),
   createdAt: e.optional(e.date()).default(() => new Date()),
 });
 export const AnalyzeObdSchema = e.object({
