@@ -32,7 +32,7 @@ import { recordEvent } from "@Helpers/auth.ts";
 import { claimVehicle } from "@Helpers/vehicle-claims.ts";
 import { ensureProfile, fail, getAccountId } from "@Helpers/health.ts";
 import { problem, problemBody } from "@Helpers/envelope.ts";
-import { isPlainObject, readJsonBody } from "@Helpers/health-api.ts";
+import { isPlainObject, readJson, readJsonBody } from "@Helpers/health-api.ts";
 import {
   normalizeVehicleSpecs,
   parseVehicleSpecs,
@@ -248,7 +248,7 @@ export default class VehiclesController extends BaseController {
       handler: async (
         ctx: IRequestContext<RouterContext<string>>,
       ) => {
-        const Raw = await ctx.router.request.body.json();
+        const Raw = await readJson(ctx);
 
         // C3: `specs` is optional and validated on its own. Unknown keys
         // inside it are ignored rather than failing the registration
@@ -569,7 +569,7 @@ export default class VehiclesController extends BaseController {
         );
 
         const Body = await BodySchema.validate(
-          await ctx.router.request.body.json(),
+          await readJson(ctx),
           { name: `${route.scope}.body` },
         );
 

@@ -5,7 +5,7 @@
  * vehicle resolution, pagination and idempotency keys.
  */
 import { ObjectId } from "mongo";
-import { Response } from "@Core/common/mod.ts";
+import { readBodyBytes, Response } from "@Core/common/mod.ts";
 import { registeredVehicleFilter, VehicleModel } from "@Models/vehicle.ts";
 import { VehicleProfileModel } from "@Models/health.ts";
 import { IdempotencyRecordModel } from "@Models/health-extended.ts";
@@ -36,6 +36,37 @@ export const reject = (
 /* Body                                                                       */
 /* -------------------------------------------------------------------------- */
 
+/** For routes that do not set their own limit. */
+export const DefaultBodyBytes = 1 * MB;
+
+const readJsonText = async (ctx: any, maxBytes: number): Promise<string> => {
+  const Bytes = await readBodyBytes(ctx.router.request, maxBytes) ??
+    reject(
+      413,
+      "PAYLOAD_TOO_LARGE",
+      `The request body cannot exceed ${Math.floor(maxBytes / KB)} KB.`,
+    );
+
+  return new TextDecoder().decode(Bytes);
+};
+
+/**
+ * Read any JSON value, for routes whose schema checks the shape itself:
+ * 413 beyond the limit, 400 for malformed JSON.
+ */
+export const readJson = async (
+  ctx: any,
+  maxBytes = DefaultBodyBytes,
+): Promise<any> => {
+  const Text = await readJsonText(ctx, maxBytes);
+
+  try {
+    return JSON.parse(Text);
+  } catch {
+    return reject(400, "INVALID_JSON", "The request body is not valid JSON.");
+  }
+};
+
 /**
  * Read a JSON object body, enforcing a byte limit (413) and rejecting
  * malformed JSON or non-object bodies (400).
@@ -45,26 +76,7 @@ export const readJsonBody = async (
   maxBytes: number,
   options: { allowEmpty?: boolean } = {},
 ): Promise<Record<string, any>> => {
-  const Request = ctx.router.request;
-  const Declared = Number(Request.headers.get("content-length") ?? "");
-
-  if (Number.isFinite(Declared) && Declared > maxBytes) {
-    reject(
-      413,
-      "PAYLOAD_TOO_LARGE",
-      `The request body cannot exceed ${Math.floor(maxBytes / KB)} KB.`,
-    );
-  }
-
-  const Text: string = Request.hasBody ? await Request.body.text() : "";
-
-  if (new TextEncoder().encode(Text).byteLength > maxBytes) {
-    reject(
-      413,
-      "PAYLOAD_TOO_LARGE",
-      `The request body cannot exceed ${Math.floor(maxBytes / KB)} KB.`,
-    );
-  }
+  const Text = await readJsonText(ctx, maxBytes);
 
   if (!Text.trim()) {
     if (options.allowEmpty) return {};

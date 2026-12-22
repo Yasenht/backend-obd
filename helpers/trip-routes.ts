@@ -7,7 +7,7 @@
  * never its values (§6.4), and parts are stored gzip-compressed and
  * encrypted with AES-256-GCM (owner decision T5-A).
  */
-import { Env } from "@Core/common/mod.ts";
+import { Env, readBodyBytes } from "@Core/common/mod.ts";
 import { isPlainObject, KB, reject } from "@Helpers/health-api.ts";
 import { base64ToBytes, bytesToBase64 } from "@Helpers/health.ts";
 
@@ -202,11 +202,7 @@ export const readRouteBody = async (ctx: any): Promise<Record<string, any>> => {
   }
 
   const Limit = Encoding === "gzip" ? MaxCompressedBytes : MaxBodyBytes;
-  const Declared = Number(Request.headers.get("content-length") ?? "");
-  if (Number.isFinite(Declared) && Declared > Limit) tooLarge();
-
-  const Raw = new Uint8Array(await Request.body.arrayBuffer());
-  if (Raw.byteLength > Limit) tooLarge();
+  const Raw = await readBodyBytes(Request, Limit) ?? tooLarge();
 
   let Bytes = Raw;
   if (Encoding === "gzip") {

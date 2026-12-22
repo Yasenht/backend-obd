@@ -891,12 +891,15 @@ HealthReportModel.createIndex({
   name: "report_vehicle_time",
 });
 
+/** Stored as base64 in one document, which MongoDB limits to 16 MB. */
+export const MaxRawUploadBytes = 10 * 1024 * 1024;
+
 export const InputRawUploadSchema = e.object({
   fileName: e.string().min(1).max(300),
 
   contentType: e.string().min(1).max(200),
 
-  sizeBytes: e.number().int().min(1).max(100000000),
+  sizeBytes: e.number().int().min(1).max(MaxRawUploadBytes),
 
   sha256: e.string().min(16).max(128),
 

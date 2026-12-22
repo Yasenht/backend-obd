@@ -15,6 +15,7 @@
  * corrupt Huffman data inside a well-formed scan is not detected.
  */
 import { Env } from "@Core/common/env.ts";
+import { readBodyBytes } from "@Core/common/requestBody.ts";
 import { reject } from "@Helpers/health-api.ts";
 
 export const MaxImageBytes = 2 * 1024 * 1024;
@@ -47,37 +48,7 @@ export const readLimitedBody = async (
   ctx: any,
   maxBytes = MaxImageBytes + MultipartOverheadBytes,
 ): Promise<Uint8Array> => {
-  const Request = ctx.router.request;
-  const Declared = Number(Request.headers.get("content-length") ?? "");
-
-  if (Number.isFinite(Declared) && Declared > maxBytes) tooLarge();
-  if (!Request.hasBody) return new Uint8Array();
-
-  const Stream: ReadableStream<Uint8Array> | null = Request.body.stream;
-  if (!Stream) return new Uint8Array(await Request.body.arrayBuffer());
-
-  const Chunks: Uint8Array[] = [];
-  let Total = 0;
-  const Reader = Stream.getReader();
-
-  while (true) {
-    const { done, value } = await Reader.read();
-    if (done) break;
-    Total += value.byteLength;
-    if (Total > maxBytes) {
-      await Reader.cancel().catch(() => {});
-      tooLarge();
-    }
-    Chunks.push(value);
-  }
-
-  const Out = new Uint8Array(Total);
-  let Offset = 0;
-  for (const Chunk of Chunks) {
-    Out.set(Chunk, Offset);
-    Offset += Chunk.byteLength;
-  }
-  return Out;
+  return await readBodyBytes(ctx.router.request, maxBytes) ?? tooLarge();
 };
 
 export interface ImageUpload {

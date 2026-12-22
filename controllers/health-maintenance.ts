@@ -24,6 +24,7 @@ import {
   MaintenanceRecordModel,
 } from "@Models/health.ts";
 import { guard } from "@Helpers/access-guard.ts";
+import { readJson } from "@Helpers/health-api.ts";
 import {
   decodePathValue,
   ensureProfile,
@@ -100,7 +101,7 @@ export default class HealthMaintenanceController extends BaseController {
         ctx: IRequestContext<RouterContext<string>>,
       ) => {
         const Body = await InputMaintenanceSchema.validate(
-          await ctx.router.request.body.json(),
+          await readJson(ctx),
           { name: "health.maintenance.body" },
         );
 
@@ -245,7 +246,7 @@ export default class HealthMaintenanceController extends BaseController {
         }
 
         const Body = await VerifyBodySchema.validate(
-          await ctx.router.request.body.json(),
+          await readJson(ctx),
           { name: "health.maintenance.verify.body" },
         );
 
@@ -376,7 +377,11 @@ export default class HealthMaintenanceController extends BaseController {
         }
 
         const Body = await AssessmentBodySchema.validate(
-          await ctx.router.request.body.json().catch(() => ({})),
+          await readJson(ctx).catch((error) => {
+            // The body is optional, but its size is still limited.
+            if (error?.getStatusCode?.() === 413) throw error;
+            return {};
+          }),
           { name: "health.assessment.body" },
         );
 

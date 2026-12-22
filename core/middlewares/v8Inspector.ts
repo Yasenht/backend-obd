@@ -1,6 +1,7 @@
 // deno-lint-ignore-file no-explicit-any
 import { Context, Router, Status } from "oak";
 import { Env } from "@Core/common/env.ts";
+import { readBodyBytes } from "@Core/common/requestBody.ts";
 
 const inspectorHost = `localhost:${
   Env.getSync("INSPECTOR_PORT", true) ?? 9229
@@ -126,7 +127,9 @@ async (
       const res = await fetch(url.href, {
         method: ctx.request.method,
         headers: new Headers(ctx.request.headers),
-        body: ctx.request.hasBody ? await ctx.request.body.json() : undefined,
+        body: ctx.request.hasBody
+          ? await readBodyBytes(ctx.request, 1024 * 1024)
+          : undefined,
       });
 
       if (res.status >= 400) {

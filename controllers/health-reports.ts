@@ -9,6 +9,7 @@ import {
   Post,
   Put,
   RawResponse,
+  readBodyBytes,
   Response,
 } from "@Core/common/mod.ts";
 import { type RouterContext, Status } from "oak";
@@ -25,6 +26,7 @@ import {
   InputRawUploadSchema,
   InputReportSchema,
   MaintenanceRecordModel,
+  MaxRawUploadBytes,
   PredictionFeedbackModel,
   RawUploadModel,
   SensorReadingModel,
@@ -32,6 +34,7 @@ import {
 } from "@Models/health.ts";
 import { emailStatus } from "@Helpers/email.ts";
 import { guard } from "@Helpers/access-guard.ts";
+import { readJson } from "@Helpers/health-api.ts";
 import {
   accountFilter,
   base64ToBytes,
@@ -120,7 +123,7 @@ export default class HealthReportsController extends BaseController {
         }
 
         const Body = await InputReportSchema.validate(
-          await ctx.router.request.body.json(),
+          await readJson(ctx),
           { name: "health.report.body" },
         );
 
@@ -401,7 +404,7 @@ export default class HealthReportsController extends BaseController {
         }
 
         const Body = await InputRawUploadSchema.validate(
-          await ctx.router.request.body.json(),
+          await readJson(ctx),
           { name: "health.raw-upload.body" },
         );
 
@@ -465,9 +468,19 @@ export default class HealthReportsController extends BaseController {
           );
         }
 
-        const Bytes = new Uint8Array(
-          await ctx.router.request.body.arrayBuffer(),
+        const Bytes = await readBodyBytes(
+          ctx.router.request,
+          Math.min(Upload.sizeBytes, MaxRawUploadBytes),
         );
+
+        if (!Bytes) {
+          return fail(
+            Status.RequestEntityTooLarge,
+            "PAYLOAD_TOO_LARGE",
+            "The content is larger than the declared size or the 10 MB limit.",
+            "sizeBytes",
+          );
+        }
 
         if (Bytes.length !== Upload.sizeBytes) {
           return fail(
@@ -619,7 +632,7 @@ export default class HealthReportsController extends BaseController {
         }
 
         const Body = await PredictionBodySchema.validate(
-          await ctx.router.request.body.json(),
+          await readJson(ctx),
           { name: "health.prediction.body" },
         );
 
@@ -705,7 +718,7 @@ export default class HealthReportsController extends BaseController {
         }
 
         const Body = await VerifyFeedbackSchema.validate(
-          await ctx.router.request.body.json(),
+          await readJson(ctx),
           { name: "health.prediction.feedback.body" },
         );
 
