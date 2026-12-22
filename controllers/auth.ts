@@ -74,6 +74,10 @@ import {
   refundAttempt,
 } from "@Helpers/rate-limits.ts";
 import { requireEmail, sendEmail } from "@Helpers/email.ts";
+import { checkInvitation, consumeInvitation } from "@Helpers/invitations.ts";
+import { writeAudit } from "@Helpers/fleet-service.ts";
+import { inTransaction } from "@Helpers/transactions.ts";
+import { MembershipModel } from "@Models/fleet.ts";
 import { hmacHex } from "@Helpers/server-keys.ts";
 import {
   isDuplicateKeyError,
@@ -836,6 +840,80 @@ export default class AuthController extends BaseController {
         sendEmail(Account.email, { type: "password_changed" });
       }
       return ok(null);
+    });
+  }
+
+  /** A fleet member sets the first own password with an invitation code. */
+  @Post("/invitations/accept")
+  public acceptInvitation(_route: IRoute) {
+    return answer(async (ctx) => {
+      const Body = await readBody(ctx);
+      const Username = normalizeUsername(required(Body, "username", 254));
+      const Code = required(Body, "code", 40);
+      const Password = passwordOf(Body, "newPassword");
+      const DeviceName = textField(Body, "deviceName", { max: 400 })
+        ?.slice(0, 80) ?? null;
+      await limitByIp(ctx, "invitation:ip", 10, HourSeconds);
+
+      // Before the code, so a weak password does not use up an attempt.
+      if (isWeakPassword(Password, Username)) {
+        throw problem(422, "WEAK_PASSWORD", { field: "newPassword" });
+      }
+
+      const Account: any = await accounts().findOne({
+        username: Username,
+        accountType: "fleet_managed",
+        status: "active",
+        mustChangePassword: true,
+      });
+      const Invitation = await checkInvitation(Account?._id ?? null, Code);
+
+      const PasswordHash = await hashPassword(Password);
+      await inTransaction(async (session) => {
+        await consumeInvitation(Invitation, session);
+        await accounts().updateOne({ _id: Account._id }, {
+          $set: {
+            passwordHash: PasswordHash,
+            mustChangePassword: false,
+            temporaryPasswordExpiresAt: null,
+            updatedAt: new Date(),
+          },
+        }, { session });
+        await revokeSessions(
+          { accountId: Account._id },
+          "invitation_accepted",
+          session,
+        );
+        await cancelChallenges(Account._id, session);
+      });
+
+      const Updated: any = await accounts().findOne({ _id: Account._id });
+      const { session, tokens } = await openSession(Updated, {
+        remember: booleanField(Body, "remember") ?? false,
+        deviceName: DeviceName,
+      });
+      const Member: any = await MembershipModel.collection.findOne({
+        accountId: Account._id,
+        fleetId: Account.managedByFleetId,
+      });
+      if (Member) {
+        await writeAudit(
+          ctx,
+          Member.fleetId,
+          { account: Updated, session },
+          {
+            action: "member.accept_invitation",
+            targetType: "member",
+            targetId: Member._id,
+            targetName: Updated.displayName ?? Updated.username,
+          },
+        );
+      }
+      await recordEvent(ctx, "auth.invitation_accepted", {
+        accountId: Account._id,
+        sessionId: session._id,
+      });
+      return ok({ ...tokens, account: await accountView(Updated) });
     });
   }
 

@@ -141,6 +141,21 @@ export const ResetTokenModel = Mongo.model(
   ResetTokenSchema,
 );
 
+/** One code per account that waits for its first own password. */
+export const InvitationSchema = e.object({
+  _id: IdField(),
+  accountId: RefField(),
+  codeHmac: e.string().max(128),
+  attempts: e.optional(e.number().int()).default(0),
+  expiresAt: e.date(),
+  ...Timestamps(),
+});
+
+export const InvitationModel = Mongo.model(
+  "accountInvitation",
+  InvitationSchema,
+);
+
 /** §17.2: for operators only, never returned by the fleet audit route. */
 export const SecurityEventSchema = e.object({
   _id: IdField(),
@@ -221,6 +236,10 @@ const IndexSpecs: Array<[any, any[]]> = [
     { key: { tokenHash: 1 }, name: "reset_token_hash", unique: true },
     { key: { accountId: 1 }, name: "reset_token_account" },
     { key: { purgeAt: 1 }, name: "reset_token_ttl", expireAfterSeconds: 0 },
+  ]],
+  [InvitationModel, [
+    { key: { accountId: 1 }, name: "invitation_account", unique: true },
+    { key: { expiresAt: 1 }, name: "invitation_ttl", expireAfterSeconds: 0 },
   ]],
   [SecurityEventModel, [
     { key: { accountId: 1, at: -1 }, name: "security_event_account" },

@@ -18,6 +18,7 @@ export type EmailLanguage = "ar" | "en";
 
 export type EmailMessage =
   | { type: "verification_code" | "recovery_code"; code: string }
+  | { type: "fleet_invitation"; code: string }
   | { type: "password_changed" | "account_deleted" };
 
 export interface OutgoingEmail {
@@ -65,6 +66,24 @@ const Texts = (message: EmailMessage) => {
           message.code,
           "It is valid for 5 minutes. Do not share it.",
           "If you did not ask for it, ignore this message. Your password has not changed.",
+        ],
+      };
+    case "fleet_invitation":
+      return {
+        subject: "دعوة للانضمام إلى أسطول – DriveScope",
+        ar: [
+          "رمز دعوتك في DriveScope:",
+          message.code,
+          "افتح التطبيق واختر «لدي دعوة»، ثم أدخل الرمز واسم المستخدم الذي يعطيك إياه المدير.",
+          "الرمز صالح لمدة 72 ساعة ولمرة واحدة. لا تشاركه مع أحد.",
+          "إن لم تكن تنتظر هذه الدعوة، تجاهل الرسالة.",
+        ],
+        en: [
+          "Your DriveScope invitation code:",
+          message.code,
+          'Open the app, choose "I have an invitation", and enter the code with the username your manager gives you.',
+          "It is valid for 72 hours and works once. Do not share it.",
+          "If you did not expect it, ignore this message.",
         ],
       };
     case "password_changed":

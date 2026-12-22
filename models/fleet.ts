@@ -119,6 +119,7 @@ export const AuditActions = [
   "member.suspend",
   "member.activate",
   "member.reset_access",
+  "member.accept_invitation",
   "assignment.create",
   "assignment.end",
 ] as const;

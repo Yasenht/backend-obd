@@ -117,6 +117,11 @@ import { parseIsoTimestamp } from "@Helpers/health-api.ts";
 import { presentNotification } from "@Helpers/notifications.ts";
 import { Permissions } from "@Helpers/permissions.ts";
 import { enforce, enforceTraffic } from "@Helpers/rate-limits.ts";
+import {
+  cancelInvitation,
+  issueInvitation,
+  unknownPasswordHash,
+} from "@Helpers/invitations.ts";
 import { inTransaction } from "@Helpers/transactions.ts";
 
 const DayMs = 24 * 60 * 60 * 1000;
@@ -238,6 +243,25 @@ const changing = (work: (ctx: any, fleet: FleetContext) => Promise<any>) =>
       throw error;
     }
   });
+
+/**
+ * The temporary password of older apps, or null: then the member gets an
+ * invitation code and chooses a password without anyone else knowing it.
+ */
+const temporaryPasswordOf = (body: Record<string, unknown>) =>
+  textField(body, "temporaryPassword", { trim: false, max: 1000 });
+
+/** A new code while the member still waits for one. */
+const inviteMember = async (memberId: string) => {
+  const Member: any = await MembershipModel.collection.findOne({
+    _id: toObjectId(memberId)!,
+  });
+  const Account: any = Member &&
+    await AccountModel.collection.findOne({ _id: Member.accountId });
+  return Account?.mustChangePassword && Account.status === "active"
+    ? await issueInvitation(Account)
+    : null;
+};
 
 const findMember = async (context: FleetContext, rawId: unknown) => {
   const Id = toObjectId(rawId);
@@ -750,10 +774,7 @@ export default class FleetsController extends BaseController {
           );
           const Phone = textField(Body, "phone") ?? "";
           const Email = normalizeEmail(textField(Body, "email") ?? "") || null;
-          const Password = textField(Body, "temporaryPassword", {
-            trim: false,
-            max: 1000,
-          }) ?? "";
+          const Password = temporaryPasswordOf(Body);
 
           const Invalid: ProblemItem[] = [];
           const check = (
@@ -781,12 +802,14 @@ export default class FleetsController extends BaseController {
           if (Email && !isValidEmail(Email)) {
             Invalid.push({ code: "INVALID_EMAIL", field: "email" });
           }
-          check(
-            "temporaryPassword",
-            Password,
-            !isWeakPassword(Password, Username),
-            "WEAK_PASSWORD",
-          );
+          if (Password !== null) {
+            check(
+              "temporaryPassword",
+              Password,
+              !isWeakPassword(Password, Username),
+              "WEAK_PASSWORD",
+            );
+          }
           if (Invalid.length) throw new Problem(422, Invalid);
 
           const Wanted = readWantedAccess(Body);
@@ -815,7 +838,9 @@ export default class FleetsController extends BaseController {
           ];
           if (Taken.length) throw new Problem(409, Taken);
 
-          const PasswordHash = await hashPassword(Password);
+          const PasswordHash = Password === null
+            ? await unknownPasswordHash()
+            : await hashPassword(Password);
           const MemberId = await inTransaction(async (session) => {
             const Now = new Date();
             const AccountId = new ObjectId();
@@ -831,9 +856,9 @@ export default class FleetsController extends BaseController {
               displayName: DisplayName,
               passwordHash: PasswordHash,
               mustChangePassword: true,
-              temporaryPasswordExpiresAt: new Date(
-                Now.getTime() + TemporaryPasswordMs,
-              ),
+              temporaryPasswordExpiresAt: Password === null
+                ? null
+                : new Date(Now.getTime() + TemporaryPasswordMs),
               managedByFleetId: fleet._id,
               consent: [],
               emailChanges: 0,
@@ -886,6 +911,10 @@ export default class FleetsController extends BaseController {
 
           return { status: 201, data: await oneMember(context, MemberId) };
         },
+        async (data) =>
+          temporaryPasswordOf(Body) === null
+            ? { ...data, invitation: await inviteMember(data.memberId) }
+            : data,
       );
     });
   }
@@ -1116,11 +1145,10 @@ export default class FleetsController extends BaseController {
         !account.managedByFleetId?.equals(fleet._id)
       ) throw problem(403, "FORBIDDEN");
 
-      const Password = textField(await readBody(ctx), "temporaryPassword", {
-        trim: false,
-        max: 1000,
-      });
-      if (!Password || isWeakPassword(Password, account.username)) {
+      const Password = temporaryPasswordOf(
+        await readBody(ctx, { allowEmpty: true }),
+      );
+      if (Password !== null && isWeakPassword(Password, account.username)) {
         throw problem(422, "WEAK_PASSWORD");
       }
       await enforce({
@@ -1130,19 +1158,22 @@ export default class FleetsController extends BaseController {
         windowSeconds: DaySeconds,
       });
 
-      const PasswordHash = await hashPassword(Password);
+      const PasswordHash = Password === null
+        ? await unknownPasswordHash()
+        : await hashPassword(Password);
       await inTransaction(async (session) => {
         const Now = new Date();
         await AccountModel.collection.updateOne({ _id: account._id }, {
           $set: {
             passwordHash: PasswordHash,
             mustChangePassword: true,
-            temporaryPasswordExpiresAt: new Date(
-              Now.getTime() + TemporaryPasswordMs,
-            ),
+            temporaryPasswordExpiresAt: Password === null
+              ? null
+              : new Date(Now.getTime() + TemporaryPasswordMs),
             updatedAt: Now,
           },
         }, { session });
+        await cancelInvitation(account._id, session);
         await revokeSessions(
           { accountId: account._id },
           "access_reset",
@@ -1161,7 +1192,11 @@ export default class FleetsController extends BaseController {
           targetName: accountName(account),
         }, session);
       });
-      return ok(null);
+      return ok(
+        Password === null
+          ? { invitation: await inviteMember(String(member._id)) }
+          : null,
+      );
     });
   }
 

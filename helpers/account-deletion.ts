@@ -10,6 +10,7 @@ import { ObjectId } from "mongo";
 import {
   AccountModel,
   ChallengeModel,
+  InvitationModel,
   RefreshTokenModel,
   ResetTokenModel,
   SessionModel,
@@ -265,7 +266,12 @@ export const eraseAccount = async (accountId: ObjectId) => {
     { sessionId: { $in: Sessions } } as any,
   );
   for (
-    const Model of [ChallengeModel, ResetTokenModel, SessionModel] as any[]
+    const Model of [
+      ChallengeModel,
+      InvitationModel,
+      ResetTokenModel,
+      SessionModel,
+    ] as any[]
   ) {
     await Model.collection.deleteMany({ accountId });
   }

@@ -5,7 +5,11 @@ import { expect } from "expect";
 import { MongoClient, ObjectId } from "mongo";
 import { Env, Loader, Store } from "@Core/common/mod.ts";
 import { createAppServer } from "@Core/server.ts";
-import { finishDeletions } from "@Helpers/account-deletion.ts";
+import {
+  closeAccount,
+  eraseAccount,
+  finishDeletions,
+} from "@Helpers/account-deletion.ts";
 import { hashPassword } from "@Helpers/credentials.ts";
 import { emailsSettled, setEmailTransport } from "@Helpers/email.ts";
 import { AccountModel, RateCounterModel } from "@Models/account.ts";
@@ -313,6 +317,28 @@ Deno.test({
           );
           expect(List.status).toBe(200);
         }
+      });
+
+      await t.step("an open invitation goes with the account", async () => {
+        const Invited = await call("POST", `/fleets/${Fleet.id}/members`, {
+          displayName: "Invited",
+          username: "invited",
+          phone: "+218922222222",
+          role: "viewer",
+          permissions: ["vehicle.view"],
+          allVehicles: true,
+          vehicleIds: [],
+        }, Boss.token);
+        expect(Invited.status).toBe(201);
+        const { _id }: any = await AccountModel.collection.findOne({
+          username: "invited",
+        });
+        expect(await mentions(_id.toHexString())).toContain(
+          "accountInvitations",
+        );
+        await closeAccount(_id);
+        await eraseAccount(_id);
+        expect(await mentions(_id.toHexString())).toEqual([]);
       });
 
       const linkCar = async (owner: ObjectId, vehicleId: string) => {

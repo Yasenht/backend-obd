@@ -469,6 +469,7 @@ export type SecurityAction =
   | "auth.token_reused"
   | "auth.password_changed"
   | "auth.password_reset"
+  | "auth.invitation_accepted"
   | "auth.otp_locked"
   | "auth.rate_limited"
   | "account.suspended"

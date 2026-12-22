@@ -93,11 +93,13 @@ export const onceOnly = async (
   route: string,
   body: unknown,
   work: () => Promise<{ status: number; data: unknown }>,
+  /** Adds what must not be stored, to the first answer and to a repeat. */
+  finish: (data: any) => Promise<unknown> = (data) => Promise.resolve(data),
 ) => {
   const Header = ctx.router.request.headers.get("idempotency-key")?.trim();
   if (!Header) {
     const Result = await work();
-    return ok(Result.data, Result.status);
+    return ok(await finish(Result.data), Result.status);
   }
   if (Header.length > 200) throw problem(400, "INVALID_REQUEST");
 
@@ -138,7 +140,9 @@ export const onceOnly = async (
     if (Found && Found.bodyHmac !== BodyHmac) {
       throw problem(409, "IDEMPOTENCY_KEY_REUSED");
     }
-    if (Found?.state === "completed") return ok(Found.data, Found.status);
+    if (Found?.state === "completed") {
+      return ok(await finish(Found.data), Found.status);
+    }
     // The app repeats a 503, not a 409.
     throw problem(503, "SERVICE_UNAVAILABLE", { retryAfter: 2 });
   }
@@ -158,7 +162,7 @@ export const onceOnly = async (
       updatedAt: new Date(),
     },
   } as any);
-  return ok(Result.data, Result.status);
+  return ok(await finish(Result.data), Result.status);
 };
 
 /* Requested access of a member (§10.2, §10.8) ------------------------------ */
