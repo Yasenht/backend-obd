@@ -97,6 +97,7 @@ export const RouteRules: Record<string, RouteRule> = {
   "auth.verifyRecoveryCode": Own,
   "auth.resetPassword": Own,
   "auth.changePassword": Own,
+  "auth.acceptInvitation": Own,
 
   // Vehicles
   "vehicles.create": Optional,

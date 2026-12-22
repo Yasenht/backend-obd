@@ -50,6 +50,7 @@ import {
 import {
   AccountModel,
   ChallengeModel,
+  InvitationModel,
   RateCounterModel,
   SecurityEventModel,
   SessionModel,
@@ -1070,6 +1071,7 @@ Deno.test({
         expect(Open.toSorted()).toEqual([
           "analyzeDtc.check",
           "api.home",
+          "auth.acceptInvitation",
           "auth.changeEmail",
           "auth.forgotPassword",
           "auth.login",
@@ -2490,6 +2492,139 @@ Deno.test({
           .toBe("FORBIDDEN");
       });
 
+      await t.step("invitations: the member sets the password", async () => {
+        const path = fleetPath("/members");
+        const { temporaryPassword: _, ...Body } = member("invited", "viewer", {
+          permissions: ["vehicle.view"],
+          allVehicles: true,
+          email: "invited@example.test",
+        });
+        const Key = { "Idempotency-Key": "invite-1" };
+        const accept = (code: string, extra: Record<string, unknown> = {}) =>
+          call("POST", "/auth/invitations/accept", {
+            username: "invited",
+            code,
+            newPassword: Password,
+            ...extra,
+          });
+        await resetLimits();
+
+        const Created = await as("boss", "POST", path, Body, Key);
+        expect(Created.status).toBe(201);
+        expect(Created.data.status).toBe("pending_activation");
+        const First = Created.data.invitation;
+        expect(First.code).toMatch(
+          /^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{2}$/,
+        );
+        expect(First.emailed).toBe(true);
+        await emailsSettled();
+        const Mail = Outbox.findLast((item) =>
+          item.to === "invited@example.test"
+        )!;
+        expect(Mail.text).toContain(First.code);
+        expect(Mail.text).not.toContain("http");
+        expect(Mail.subject).not.toContain(First.code);
+
+        // A repeat after a lost answer: the same member, a new code.
+        const Again = (await as("boss", "POST", path, Body, Key)).data;
+        expect(Again.memberId).toBe(Created.data.memberId);
+        expect(Again.invitation.code).not.toBe(First.code);
+        expect(
+          await AccountModel.collection.countDocuments({ username: "invited" }),
+        ).toBe(1);
+        const Code = Again.invitation.code as string;
+
+        // No collection holds the code, not even the stored answers.
+        for (
+          const { name } of await AccountModel.database.listCollections()
+            .toArray()
+        ) {
+          const Text = JSON.stringify(
+            await AccountModel.database.collection(name).find().toArray(),
+          );
+          expect([name, Text.includes(Code) || Text.includes(First.code)])
+            .toEqual([name, false]);
+        }
+
+        // One answer for a replaced code, a wrong one and an unknown person.
+        const code = async (
+          answer: ReturnType<typeof accept>,
+        ) => [(await answer).status, (await answer).code];
+        const Refused = [422, "INVITATION_INVALID"];
+        expect(await code(accept(First.code))).toEqual(Refused);
+        expect(await code(accept("AAAA-AAAA-AA"))).toEqual(Refused);
+        expect(await code(accept(Code, { username: "nobody.x" })))
+          .toEqual(Refused);
+        // A temporary-password account has no invitation.
+        expect(await code(accept(Code, { username: "driver.sami" })))
+          .toEqual(Refused);
+        expect(await code(accept(Code, { newPassword: "short" })))
+          .toEqual([422, "WEAK_PASSWORD"]);
+
+        // Typed without dashes, in small letters, twice at once: one wins.
+        const Typed = Code.replaceAll("-", "").toLowerCase();
+        const Both = await Promise.all([accept(Typed), accept(Typed)]);
+        expect(Both.map((item) => item.status).sort()).toEqual([200, 422]);
+        const Accepted = Both.find((item) => item.status === 200)!.data;
+        expect(Accepted.account.mustChangePassword).toBe(false);
+        expect(
+          (await call("GET", path, undefined, bearer(Accepted.accessToken)))
+            .status,
+        ).toBe(403);
+        await resetLimits();
+        await signIn("invited");
+        expect(await code(accept(Code))).toEqual(Refused);
+        // Repeating the first request invites nobody who is active already.
+        expect((await as("boss", "POST", path, Body, Key)).data.invitation)
+          .toBe(null);
+
+        // Reset access without a password: old sessions end, a new code.
+        const Reset = await as(
+          "boss",
+          "POST",
+          `${path}/${Created.data.memberId}/reset-access`,
+        );
+        expect(Reset.status).toBe(200);
+        expect(
+          (await call(
+            "GET",
+            "/auth/me",
+            undefined,
+            bearer(Accepted.accessToken),
+          )).code,
+        ).toBe("SESSION_REVOKED");
+        expect(
+          (await call("POST", "/auth/login", {
+            username: "invited",
+            password: Password,
+          })).code,
+        ).toBe("INVALID_CREDENTIALS");
+
+        // Five wrong attempts end a code; so does its age.
+        await resetLimits();
+        const Next = Reset.data.invitation.code;
+        for (let i = 0; i < 5; i++) {
+          expect(await code(accept("AAAA-AAAA-AA"))).toEqual(Refused);
+        }
+        expect(await code(accept(Next))).toEqual(Refused);
+        await resetLimits();
+        const Late = (await as(
+          "boss",
+          "POST",
+          `${path}/${Created.data.memberId}/reset-access`,
+        )).data.invitation.code;
+        await InvitationModel.collection.updateMany({}, {
+          $set: { expiresAt: new Date(Date.now() - 1000) },
+        });
+        expect(await code(accept(Late))).toEqual(Refused);
+
+        // The limit per address.
+        await resetLimits();
+        for (let i = 0; i < 10; i++) await accept("AAAA-AAAA-AA");
+        expect((await accept("AAAA-AAAA-AA")).status).toBe(429);
+        await resetLimits();
+      });
+
       await t.step("another fleet sees nothing, on every route", async () => {
         const Rival =
           (await as("rival", "GET", "/auth/me")).data.memberships[0];
@@ -2599,10 +2734,11 @@ Deno.test({
         expect(count("fleet.update")).toBe(1);
         expect(count("vehicle.add")).toBe(3);
         expect(count("vehicle.remove")).toBe(1);
-        expect(count("member.create")).toBe(4);
+        expect(count("member.create")).toBe(5);
         expect(count("member.suspend")).toBe(1);
         expect(count("member.activate")).toBe(1);
-        expect(count("member.reset_access")).toBe(1);
+        expect(count("member.reset_access")).toBe(3);
+        expect(count("member.accept_invitation")).toBe(1);
         expect(count("member.create", "denied")).toBeGreaterThan(2);
         expect(count("member.permission_change", "denied")).toBeGreaterThan(1);
         expect(Object.keys(Rows[0]).sort()).toEqual([

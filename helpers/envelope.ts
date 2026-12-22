@@ -44,6 +44,7 @@ const Messages: Record<string, string> = {
   OTP_EXPIRED: "انتهت صلاحية الرمز.",
   OTP_LOCKED: "محاولات كثيرة. اطلب رمزاً جديداً.",
   OTP_COOLDOWN: "انتظر قليلاً قبل طلب رمز جديد.",
+  INVITATION_INVALID: "الدعوة غير صحيحة أو انتهت. اطلب رمزاً جديداً من المدير.",
   RESET_TOKEN_INVALID: "انتهت صلاحية الطلب. ابدأ من جديد.",
   SESSION_NOT_FOUND: "هذه الجلسة غير موجودة.",
   VEHICLE_NOT_FOUND: "هذه السيارة غير موجودة.",
