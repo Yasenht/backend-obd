@@ -579,6 +579,12 @@ SensorReadingModel.createIndex({
   name: "reading_series",
 });
 
+SensorReadingModel.createIndex({
+  key: { recordedAt: 1 },
+  name: "reading_ttl",
+  expireAfterSeconds: 400 * 86400,
+});
+
 /* -------------------------------------------------------------------------- */
 /* Maintenance and repair verification                                        */
 /* -------------------------------------------------------------------------- */
@@ -959,6 +965,12 @@ RawUploadModel.createIndex({
   key: { uploadId: 1 },
   name: "raw_upload_id_unique",
   unique: true,
+});
+
+RawUploadModel.createIndex({
+  key: { createdAt: 1 },
+  name: "raw_upload_ttl",
+  expireAfterSeconds: 30 * 86400,
 });
 
 /* -------------------------------------------------------------------------- */

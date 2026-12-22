@@ -91,7 +91,7 @@ export class APIController extends BaseController {
     };
   }
 
-  @Get("/test/")
+  @Get("/test/", { disabled: Env.is(EnvType.PRODUCTION) })
   public async test(route: IRoute) {
     // Define Query Schema
     const QuerySchema = e.deepCast(
@@ -164,7 +164,7 @@ export class APIController extends BaseController {
     };
   }
 
-  @Get("/heap/snapshot/:filename?/")
+  @Get("/heap/snapshot/:filename?/", { disabled: Env.is(EnvType.PRODUCTION) })
   public heapSnapshot(_: IRoute) {
     return {
       handler: async (ctx: IRequestContext<RouterContext<string>>) => {
@@ -181,7 +181,7 @@ export class APIController extends BaseController {
     };
   }
 
-  @Get("/memory/usage/")
+  @Get("/memory/usage/", { disabled: Env.is(EnvType.PRODUCTION) })
   public memoryUsage(route: IRoute) {
     // Define Query Schema
     const QuerySchema = e.deepCast(
@@ -203,7 +203,7 @@ export class APIController extends BaseController {
     };
   }
 
-  @Get("/prometheus/metrics/")
+  @Get("/prometheus/metrics/", { disabled: Env.is(EnvType.PRODUCTION) })
   public prometheusMetrics(_: IRoute) {
     return async (_: IRequestContext<RouterContext<string>>) => {
       return RawResponse.body(await prometheusRegister.metrics(), "text/plain");

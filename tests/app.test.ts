@@ -1,6 +1,7 @@
 import "../index.d.ts";
 
-import { EnvType, Loader, StoreType } from "@Core/common/mod.ts";
+import { hasMongod, startMongo } from "./fixtures/mongo.ts";
+import { Env, EnvType, Loader, StoreType } from "@Core/common/mod.ts";
 import { createAppServer } from "@Core/server.ts";
 import { expect } from "expect";
 import { Database } from "@Database";
@@ -8,10 +9,22 @@ import e from "validator";
 
 Deno.test({
   name: "Basic Flow Test",
+  ignore: !hasMongod,
   async fn(t) {
     await Loader.load({ excludeTypes: ["templates", "models"] });
 
     const { fetch, start, end, restart } = createAppServer();
+
+    // This test deletes its whole database, so it always brings its own.
+    const Mongo = await startMongo(undefined, "app");
+    Env.configuration = {
+      ...Env.getAll(),
+      DATABASE_CONNECTION_STRING: Mongo.url,
+      ENFORCE_AUTH: "0",
+      RATE_LIMITER_ENABLED: "1",
+      RATE_LIMITER_LIMIT: "50",
+      RATE_LIMITER_WINDOW_MS: "50000",
+    };
 
     // Database Cleanup
     Database.connection.post("connect", () => Database.connection.drop());
@@ -204,5 +217,6 @@ Deno.test({
     );
 
     await end();
+    await Mongo.stop();
   },
 });

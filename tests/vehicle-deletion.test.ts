@@ -561,6 +561,36 @@ Deno.test({
         expect((await call("GET", "/vehicles/", undefined, Mona.token)).status)
           .toBe(400);
       });
+
+      await t.step("with task 5: a deletion frees a place", async () => {
+        const Count = await VehicleModel.collection.countDocuments(
+          { account: Mona.id, deletionStartedAt: null } as any,
+        );
+        configure({ VEHICLE_LIMIT_PER_ACCOUNT: String(Count) });
+        const Refused = await call("POST", "/vehicles/", {
+          vin: "JTDBR32E720000016",
+          vehicle_name: "One more",
+        }, Mona.token);
+        expect([Refused.status, Refused.code]).toEqual([
+          403,
+          "VEHICLE_LIMIT_REACHED",
+        ]);
+
+        const Oldest: any = await VehicleModel.collection.findOne(
+          { account: Mona.id, deletionStartedAt: null } as any,
+          { sort: { createdAt: 1 } },
+        );
+        expect(
+          (await call(
+            "DELETE",
+            `/vehicles/${Oldest._id}/`,
+            undefined,
+            Mona.token,
+          )).status,
+        ).toBe(204);
+        await addCar(Mona.token, "JTDBR32E720000016");
+        configure();
+      });
     } finally {
       await Server.end();
       await Mongo.stop();

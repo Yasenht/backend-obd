@@ -452,6 +452,11 @@ LiveRecordingModel.createIndex(
     key: { vehicleKey: 1, startedAt: -1 },
     name: "live_recording_time",
   },
+  {
+    key: { createdAt: 1 },
+    name: "live_recording_ttl",
+    expireAfterSeconds: 180 * 86400,
+  },
 );
 
 /* -------------------------------------------------------------------------- */
@@ -563,6 +568,11 @@ export const NotificationIndexes: any[] = [
   {
     key: { vehicleKey: 1, stateChangedAt: -1 },
     name: "notification_vehicle_state_time",
+  },
+  {
+    key: { createdAt: 1 },
+    name: "notification_ttl",
+    expireAfterSeconds: 365 * 86400,
   },
 ];
 

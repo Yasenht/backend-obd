@@ -30,7 +30,9 @@ async (
         : Status.InternalServerError;
 
       const ResponseObject = Response.statusCode(StatusCode).messages(
-        error.issues ?? [{ message: error.message }],
+        Env.is(EnvType.PRODUCTION) && StatusCode > 499
+          ? [{ message: "Internal Server Error" }]
+          : error.issues ?? [{ message: error.message }],
       );
 
       if (!Env.is(EnvType.PRODUCTION) && StatusCode > 499) {
@@ -47,6 +49,17 @@ async (
       );
 
       await respondWith(ctx, ResponseObject, error);
+
+      // The message may hold data, so only the kind and the place are logged.
+      if (Env.is(EnvType.PRODUCTION) && StatusCode > 499) {
+        console.error(JSON.stringify({
+          event: "request.failed",
+          requestId: error?.["X-Request-ID"] ?? null,
+          error: error?.name ?? "Error",
+          at: String(error?.stack ?? "").split("\n")
+            .find((line) => line.trim().startsWith("at "))?.trim(),
+        }));
+      }
     }
 
     if (!Env.is(EnvType.PRODUCTION)) {

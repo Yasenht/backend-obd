@@ -80,7 +80,6 @@ _temp/
 .coverage/
 .terraform/
 *.tfvars
-deno.lock
 postman_collection-*.json
 terraform.tfstate*
 env.tar.gz

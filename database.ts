@@ -2,6 +2,22 @@ import { Mongo, MongoTransaction } from "mongo";
 import { Env, EnvType } from "@Core/common/env.ts";
 import { Store } from "@Core/common/store.ts";
 
+/**
+ * Every index is created by a "connect" callback that removes itself. The
+ * library removes it from the list it is walking through, so the next callback
+ * was skipped and about half of the indexes were never created. A new list
+ * leaves the walk intact.
+ */
+// deno-lint-ignore no-explicit-any
+const Hooks = Mongo as any;
+Hooks.removePost = (event: "connect" | "disconnect", callback: unknown) => {
+  const List = event === "connect"
+    ? "postConnectEvents"
+    : "postDisconnectEvents";
+  Hooks[List] = Hooks[List].filter((item: unknown) => item !== callback);
+  return Mongo;
+};
+
 export class Database {
   /**
    * The database connection driver
