@@ -377,7 +377,7 @@ export default class HealthMaintenanceController extends BaseController {
         }
 
         const Body = await AssessmentBodySchema.validate(
-          await readJson(ctx).catch((error) => {
+          await readJson(ctx).catch((error: any) => {
             // The body is optional, but its size is still limited.
             if (error?.getStatusCode?.() === 413) throw error;
             return {};
