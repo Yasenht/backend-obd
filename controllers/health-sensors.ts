@@ -21,6 +21,7 @@ import {
   SensorReadingModel,
 } from "@Models/health.ts";
 import { guard } from "@Helpers/access-guard.ts";
+import { MB, readJson } from "@Helpers/health-api.ts";
 import {
   bucketSizeMs,
   bucketStart,
@@ -81,7 +82,7 @@ export default class HealthSensorsController extends BaseController {
       handler: async (
         ctx: IRequestContext<RouterContext<string>>,
       ) => {
-        const RawBody = await ctx.router.request.body.json();
+        const RawBody = await readJson(ctx, 5 * MB);
 
         if (
           RawBody && typeof RawBody === "object" &&

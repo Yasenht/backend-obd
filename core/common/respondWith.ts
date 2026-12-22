@@ -30,12 +30,8 @@ export const respondWith = async (
         : undefined,
     );
 
-    try {
-      ctx.state._body = await ctx.request.body.json();
-    } catch {
-      // Do nothing...
-    }
-
+    // Never read the request body here: a request refused for its size would
+    // be loaded into memory after all.
     Events.dispatch("response", { detail: { ctx, res, err } });
   }
 };

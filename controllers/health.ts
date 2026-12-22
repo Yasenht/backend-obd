@@ -91,8 +91,10 @@ import {
 import {
   jsonByteLength,
   KB,
+  MB,
   optionalTimestamp,
   parseIsoTimestamp,
+  readJson,
   readJsonBody,
   reject,
   requireTimestamp,
@@ -154,7 +156,7 @@ const ClearEventInputSchema = e.object({
 
 /** Scan payloads may carry a full ComprehensiveScanResult (≤ 512 KB). */
 const MaxScanDetailsBytes = 512 * KB;
-const MaxScanBodyBytes = 16 * 1024 * KB;
+const MaxScanBodyBytes = 5 * MB;
 
 const MigrationBodySchema = e.object({
   fromVehicleId: e.string().min(1).max(300),
@@ -291,7 +293,7 @@ export default class HealthController extends BaseController {
         ctx: IRequestContext<RouterContext<string>>,
       ) => {
         const Body = await VehicleProfileInputSchema.validate(
-          await ctx.router.request.body.json(),
+          await readJson(ctx),
           { name: "health.profile.body" },
         );
 
@@ -376,7 +378,7 @@ export default class HealthController extends BaseController {
         ctx: IRequestContext<RouterContext<string>>,
       ) => {
         const Body = await MigrationBodySchema.validate(
-          await ctx.router.request.body.json(),
+          await readJson(ctx),
           { name: "health.migrate.body" },
         );
 
@@ -928,7 +930,7 @@ export default class HealthController extends BaseController {
             "If-Match must contain the scan's updatedAt timestamp.",
           );
         }
-        const Body = await ctx.router.request.body.json();
+        const Body = await readJson(ctx);
         if (
           !Body || typeof Body !== "object" || Array.isArray(Body) ||
           !Object.hasOwn(Body, "dtcAnalysis") ||

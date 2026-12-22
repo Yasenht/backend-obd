@@ -12,6 +12,7 @@ import { type RouterContext, Status } from "oak";
 
 import { GeminiObdService } from "@Jobs/GeminiObdService.ts";
 import { guard } from "@Helpers/access-guard.ts";
+import { readJson } from "@Helpers/health-api.ts";
 import { ObdParser } from "@Jobs/ObdParser.ts";
 import { AnalyzeObdModel, InputAnalyzeObdSchema } from "@Models/AnalyzeObd.ts";
 
@@ -41,7 +42,7 @@ export default class SendcoomendController extends BaseController {
           >,
         ) => {
           const Body = await BodySchema.validate(
-            await ctx.router.request.body.json(),
+            await readJson(ctx),
             {
               name: `${route.scope}.body`,
             },

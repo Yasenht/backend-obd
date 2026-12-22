@@ -12,6 +12,7 @@ export * from "./transactionQueue.ts";
 export * from "./store.ts";
 export * from "./fetch.ts";
 export * from "./respondWith.ts";
+export * from "./requestBody.ts";
 export * from "./hash.ts";
 export * from "./flags.ts";
 export * from "./memoryUtils.ts";

@@ -214,7 +214,8 @@ const ctxWith = (bytes: Uint8Array, headers: Record<string, string> = {}) => ({
   router: {
     request: {
       headers: new Headers(headers),
-      body: { arrayBuffer: () => Promise.resolve(bytes.buffer) },
+      hasBody: true,
+      body: { stream: new Blob([bytes as BufferSource]).stream() },
     },
   },
 });
