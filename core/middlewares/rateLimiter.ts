@@ -1,6 +1,7 @@
 // deno-lint-ignore-file no-explicit-any
 import { Context, Status } from "oak";
 import { Env, EnvType, Store } from "@Core/common/mod.ts";
+import { clientIp } from "@Core/common/clientIp.ts";
 
 export type RateLimitOptions = {
   onRateLimit?: (
@@ -28,9 +29,7 @@ export const rateLimiter = (options?: RateLimitOptions) => {
     ctx: Context<Record<string, any>, Record<string, any>>,
     next: () => Promise<unknown>,
   ) => {
-    const ip =
-      ctx.request.headers.get("x-forwarded-for")?.split(",")[0].trim() ||
-      ctx.request.ip;
+    const ip = clientIp(ctx);
 
     const rateLimitKey = `rateLimitIp:${ip}`;
 

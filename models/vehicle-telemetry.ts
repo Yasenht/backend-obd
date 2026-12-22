@@ -40,6 +40,10 @@ export const VehicleTelemetryModel = Mongo.model(
 VehicleTelemetryModel.createIndex({
   key: { vehicle: 1, recordedAt: -1 },
   name: "vehicle_recordedAt",
+}, {
+  key: { recordedAt: 1 },
+  name: "vehicle_telemetry_ttl",
+  expireAfterSeconds: 90 * 86400,
 });
 
 VehicleTelemetryModel.pre("update", (details) => {

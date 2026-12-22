@@ -190,8 +190,14 @@ export const guard = () => {
   return Object.assign(Guard, { isAccessGuard: true });
 };
 
-/** Exists only outside production, so its rule may have no route. */
-const DevelopmentRoutes = new Set(["api.postman"]);
+/** Exist only outside production, so their rules may have no route. */
+const DevelopmentRoutes = new Set([
+  "api.postman",
+  "api.test",
+  "api.heapSnapshot",
+  "api.memoryUsage",
+  "api.prometheusMetrics",
+]);
 
 export interface RouteProblem {
   route: string;

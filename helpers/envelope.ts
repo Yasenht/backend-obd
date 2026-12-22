@@ -51,6 +51,7 @@ const Messages: Record<string, string> = {
   FLEET_NOT_FOUND: "هذا الأسطول غير موجود.",
   MEMBER_NOT_FOUND: "هذا المستخدم غير موجود.",
   ASSIGNMENT_NOT_FOUND: "هذا الإسناد غير موجود.",
+  VEHICLE_LIMIT_REACHED: "وصلت إلى الحد المسموح من السيارات.",
   FLEET_LIMIT_REACHED: "وصلت إلى الحد المسموح من الأساطيل.",
   VERSION_CONFLICT: "عدّلها شخص آخر للتو.",
   VEHICLE_NOT_OWNED: "هذه السيارة ملك حساب آخر.",

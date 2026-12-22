@@ -6,12 +6,13 @@
  * restart that forgets them helps whoever is guessing. Ordinary traffic uses
  * the shared Store. Keys are HMACs: no email, username or IP is stored.
  */
-import { Env } from "@Core/common/env.ts";
 import { Store } from "@Core/common/store.ts";
 import { RateCounterModel } from "@Models/account.ts";
 import { isDuplicateKeyError } from "@Helpers/health.ts";
 import { problem } from "@Helpers/envelope.ts";
 import { hmacHex } from "@Helpers/server-keys.ts";
+
+export { clientIp } from "@Core/common/clientIp.ts";
 
 export interface Limit {
   /** Names what is counted, e.g. `login:user`. */
@@ -109,21 +110,4 @@ export const enforceTraffic = async (kind: TrafficClass, who: string) => {
       retryAfter: (Minute + 1) * 60 - Date.now() / 1000,
     });
   }
-};
-
-/**
- * The client's address. Behind a proxy the socket is the proxy, so the
- * address is read from `X-Forwarded-For`, counting `TRUSTED_PROXY_HOPS`
- * entries from the right: everything further left is written by the client.
- */
-export const clientIp = (ctx: any): string => {
-  const Request = ctx?.router?.request ?? ctx?.request;
-  const Hops = Number(Env.getAll().TRUSTED_PROXY_HOPS ?? "1");
-  const Chain = (Request?.headers?.get("x-forwarded-for") ?? "")
-    .split(",").map((part: string) => part.trim()).filter(Boolean);
-
-  if (Number.isInteger(Hops) && Hops > 0 && Chain.length) {
-    return Chain[Math.max(0, Chain.length - Hops)];
-  }
-  return Request?.ip ?? "unknown";
 };

@@ -33,7 +33,6 @@ import {
 import { ApplicationListenEvent } from "oak/application";
 import { join } from "path";
 import Logger from "oak:logger";
-import { CORS } from "oak:cors";
 import { PORT } from "@Core/constants.ts";
 import { Confirm } from "cliffy:prompt";
 
@@ -42,17 +41,21 @@ import { useTranslator } from "@Core/middlewares/useTranslator.ts";
 import { errorHandler } from "@Core/middlewares/errorHandler.ts";
 import { serveStatic } from "@Core/middlewares/serveStatic.ts";
 import { requestId } from "@Core/middlewares/requestId.ts";
+import { securityHeaders } from "@Core/middlewares/securityHeaders.ts";
+import { proxyChainProbe } from "@Core/middlewares/proxyChain.ts";
 import { rateLimiter } from "@Core/middlewares/rateLimiter.ts";
 import { useV8Inspector } from "@Core/middlewares/v8Inspector.ts";
 
 export const prepareAppServer = async (app: AppServer, router: AppRouter) => {
   app.use(responseTime());
+  app.use(securityHeaders());
+  // TASK-004 §4, temporary: remove once TRUSTED_PROXY_HOPS is confirmed.
+  app.use(proxyChainProbe());
 
   if (!Env.is(EnvType.PRODUCTION)) app.use(Logger.logger);
 
   app.use(await useTranslator());
   app.use(errorHandler());
-  app.use(CORS());
 
   if (await Env.enabled("RATE_LIMITER_ENABLED")) {
     app.use(

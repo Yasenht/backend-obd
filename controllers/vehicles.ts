@@ -29,6 +29,7 @@ import {
 import { callerOf, grantOf, guard } from "@Helpers/access-guard.ts";
 import { eraseVehicle } from "@Helpers/account-deletion.ts";
 import { deleteVehicle as removeVehicle } from "@Helpers/vehicle-deletion.ts";
+import { reachedVehicleLimit } from "@Helpers/vehicle-limit.ts";
 import { may } from "@Helpers/member-rules.ts";
 import { fleetContext, visibleVehicleIds } from "@Helpers/fleet-access.ts";
 import { recordEvent } from "@Helpers/auth.ts";
@@ -363,6 +364,13 @@ export default class VehiclesController extends BaseController {
               (await VehicleModel.findOne({ _id: Ownerless._id }))!,
             );
           }
+        }
+
+        if (Account && await reachedVehicleLimit(Account)) {
+          throw RawResponse.statusCode(403).body(
+            problemBody(ctx, problem(403, "VEHICLE_LIMIT_REACHED")),
+            "application/json",
+          );
         }
 
         try {
