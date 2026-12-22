@@ -29,3 +29,7 @@ jobs:
       - run: deno install --frozen
       - run: deno check --unstable-raw-imports serve.ts tests/*.ts
       - run: deno task test
+        env:
+          # Each test server takes any free port: without it they all use the
+          # default one and may meet a port the previous test still holds.
+          PORT: "0"

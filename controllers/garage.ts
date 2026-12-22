@@ -46,6 +46,20 @@ const MaxModels = 20;
 
 const invalid = (field: string) => problem(422, "INVALID_REQUEST", { field });
 
+/**
+ * `If-None-Match` uses the weak comparison (RFC 9110 §13.1.2): `W/"x"`
+ * matches `"x"`. The server itself weakens our tags when Deno compresses a
+ * response (Deno 2.6, as in production), so the app sends `W/"…"` back. A
+ * list of tags and `*` are accepted too.
+ */
+const matchesTag = (header: string | null, tag: string) => {
+  const opaque = (value: string) => value.trim().replace(/^W\//i, "");
+  return !!header &&
+    header.split(",").some((item) =>
+      item.trim() === "*" || opaque(item) === opaque(tag)
+    );
+};
+
 const logLine = (event: string, details: Record<string, unknown>) =>
   console.info(JSON.stringify({ event, ...details }));
 
@@ -171,7 +185,7 @@ export default class GarageController extends BaseController {
         0,
         Math.min(3600, Math.floor(carimagesConfig().urlTtlSeconds / 2) - 60),
       );
-      if (ctx.router.request.headers.get("if-none-match") === Tag) {
+      if (matchesTag(ctx.router.request.headers.get("if-none-match"), Tag)) {
         return RawResponse.statusCode(304).body(null)
           .header("ETag", Tag)
           .header("Cache-Control", `private, max-age=${MaxAge}`);
